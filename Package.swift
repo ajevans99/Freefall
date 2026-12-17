@@ -46,8 +46,17 @@ let package = Package(
     .executableTarget(
       name: "Freefall",
       dependencies: [
+        "FreefallUI"
+      ]
+    ),
+    .target(
+      name: "FreefallUI",
+      dependencies: [
         "Backends",
         "Client",
+        "CommandLanguage",
+        "Engine",
+        .product(name: "Dependencies", package: "swift-dependencies"),
       ]
     ),
     .testTarget(
@@ -81,6 +90,15 @@ let package = Package(
       dependencies: [
         "Client",
         "Backends",
+        .product(name: "Clocks", package: "swift-clocks"),
+        .product(name: "CustomDump", package: "swift-custom-dump"),
+        .product(name: "DependenciesTestSupport", package: "swift-dependencies"),
+      ]
+    ),
+    .testTarget(
+      name: "FreefallUITests",
+      dependencies: [
+        "FreefallUI",
         .product(name: "Clocks", package: "swift-clocks"),
         .product(name: "CustomDump", package: "swift-custom-dump"),
         .product(name: "DependenciesTestSupport", package: "swift-dependencies"),

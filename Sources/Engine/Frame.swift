@@ -101,26 +101,29 @@ extension Frame {
     return copy
   }
 
-  /// JPEG bytes for cloud backends. Returns `nil` if the pixel buffer is malformed.
-  public func jpegData(quality: Double = 0.7) -> Data? {
+  /// The pixels as an image, for previews and for JPEG encoding. Returns `nil` if the buffer is malformed.
+  public var cgImage: CGImage? {
     guard isValid, let provider = CGDataProvider(data: bgra as CFData) else { return nil }
     let bitmapInfo = CGBitmapInfo(
       rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-    guard
-      let image = CGImage(
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bitsPerPixel: 32,
-        bytesPerRow: bytesPerRow,
-        space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: bitmapInfo,
-        provider: provider,
-        decode: nil,
-        shouldInterpolate: false,
-        intent: .defaultIntent
-      )
-    else { return nil }
+    return CGImage(
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: bytesPerRow,
+      space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: bitmapInfo,
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: false,
+      intent: .defaultIntent
+    )
+  }
+
+  /// JPEG bytes for cloud backends. Returns `nil` if the pixel buffer is malformed.
+  public func jpegData(quality: Double = 0.7) -> Data? {
+    guard let image = cgImage else { return nil }
     let output = NSMutableData()
     guard
       let destination = CGImageDestinationCreateWithData(
