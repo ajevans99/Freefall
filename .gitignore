@@ -5,4 +5,5 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 .env
+/build/
 *.local.*
