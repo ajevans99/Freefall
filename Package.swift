@@ -38,6 +38,7 @@ let package = Package(
     .target(
       name: "Client",
       dependencies: [
+        "CommandLanguage",
         "Engine",
         .product(name: "Dependencies", package: "swift-dependencies"),
       ]

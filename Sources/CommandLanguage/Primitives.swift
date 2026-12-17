@@ -112,7 +112,7 @@ public struct Key: Hashable, Sendable, Codable {
     "minus", "equal", "comma", "period", "slash", "backslash", "semicolon",
     "quote", "grave", "leftbracket", "rightbracket", "plus",
   ]
-  static let known = letters.union(digits).union(functionKeys).union(named)
+  public static let known = letters.union(digits).union(functionKeys).union(named)
   static let aliases: [String: String] = [
     "return": "enter", "esc": "escape", "delete": "backspace", "del": "backspace",
     "pgup": "pageup", "pgdn": "pagedown",
