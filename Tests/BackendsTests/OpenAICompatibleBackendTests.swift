@@ -139,6 +139,21 @@ import Testing
     #expect(recorded.headers["Authorization"] == nil)
   }
 
+  @Test func plainHTTPToAPublicHostIsRefusedBeforeAnythingIsSent() async {
+    let (_, baseURL) = StubURLProtocol.register(.init(sse: Self.sse(["ok\n"])), remote: true)
+    var insecure = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+    insecure.scheme = "http"
+    let backend = OpenAICompatibleBackend(
+      configuration: OpenAICompatibleConfiguration(
+        name: "Stub", baseURL: insecure.url!, model: "m", apiKey: "sk-secret"),
+      session: StubURLProtocol.session())
+    let result = await Self.collect(backend.respond(to: Self.request()))
+    #expect(
+      result.error as? OpenAIBackendError
+        == .insecureConnection(provider: "Stub", host: "api.stub.example"))
+    #expect(result.chunks.isEmpty)
+  }
+
   @Test func aRemoteServerWithoutAKeyFailsBeforeAnythingIsSent() async {
     let (backend, key) = Self.backend(.init(sse: Self.sse(["ok\n"])), remote: true, apiKey: "  ")
     let result = await Self.collect(backend.respond(to: Self.request()))

@@ -79,7 +79,8 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     let host = remote ? "api.stub.example" : "127.0.0.1"
     let key = "\(host):\(port)"
     entries.withLock { $0[key] = Entry(script: script) }
-    return (key, URL(string: "http://\(key)/v1")!)
+    let scheme = remote ? "https" : "http"
+    return (key, URL(string: "\(scheme)://\(key)/v1")!)
   }
 
   static func requests(_ key: String) -> [Recorded] {

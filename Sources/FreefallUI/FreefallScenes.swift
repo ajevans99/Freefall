@@ -5,7 +5,12 @@ struct MenuBarLabel: View {
   let model: AppModel
 
   var body: some View {
-    Image(systemName: model.isTaskRunning ? "arrow.down.circle.fill" : "arrow.down.circle")
+    Image(systemName: symbol)
+  }
+
+  private var symbol: String {
+    if model.isSessionActive && model.sendsScreenshotsOffDevice { return "icloud.and.arrow.up.fill" }
+    return model.isTaskRunning ? "arrow.down.circle.fill" : "arrow.down.circle"
   }
 }
 
@@ -40,6 +45,10 @@ public struct FreefallScenes: Scene {
       MainView(model: model)
     }
     .defaultSize(width: 860, height: 660)
+
+    Settings {
+      SettingsView(settings: model.settings)
+    }
 
     MenuBarExtra {
       MenuBarContent(model: model)

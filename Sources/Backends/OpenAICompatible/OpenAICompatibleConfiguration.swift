@@ -78,6 +78,10 @@ public struct OpenAICompatibleConfiguration: Hashable, Sendable {
   /// `true` when the server is not on this Mac, so screenshots leave the device. Only loopback
   /// addresses count as local: a server elsewhere on the network is still another machine.
   public var isRemote: Bool {
+    Self.isRemote(host: host)
+  }
+
+  public static func isRemote(host: String?) -> Bool {
     guard let host = host?.lowercased() else { return true }
     if host == "localhost" || host.hasSuffix(".localhost") || host == "::1" || host == "[::1]" {
       return false
@@ -87,6 +91,31 @@ public struct OpenAICompatibleConfiguration: Hashable, Sendable {
       return octets[0] != "127"
     }
     return true
+  }
+
+  /// Hosts on this Mac or the user's own network, where plain `http` is acceptable: loopback,
+  /// private and link-local addresses, `.local` names and single-label names.
+  public static func isPrivateNetworkHost(_ host: String?) -> Bool {
+    guard let host = host?.lowercased() else { return false }
+    if !isRemote(host: host) || host.hasSuffix(".local") { return true }
+    if host.contains(":") {
+      return host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd")
+    }
+    let octets = host.split(separator: ".").compactMap { UInt8($0) }
+    if octets.count == 4, host.split(separator: ".").count == 4 {
+      switch (octets[0], octets[1]) {
+      case (10, _), (192, 168), (169, 254): return true
+      case (172, 16...31): return true
+      default: return false
+      }
+    }
+    return !host.contains(".")
+  }
+
+  /// `https` always; plain `http` only for servers on this Mac or the user's own network, so an API
+  /// key and screenshots are never sent unencrypted across the internet.
+  public var allowsCleartext: Bool {
+    baseURL.scheme?.lowercased() == "https" || Self.isPrivateNetworkHost(host)
   }
 
   public var hasAPIKey: Bool {

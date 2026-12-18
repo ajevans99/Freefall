@@ -56,6 +56,19 @@ Run these with a model or script that issues one command each, and check the res
 - [ ] The **Stop** button and the menu bar item do the same.
 - [ ] If another app already owns the shortcut, the footer says so.
 
+## Model providers
+
+- [ ] With the OpenAI-compatible model selected and no key, the window explains what is missing and Run does nothing.
+- [ ] **Test connection** with a valid LM Studio or Ollama vision model shows a green result with the model's answer ("red").
+- [ ] **Test connection** with a wrong key shows the provider's complaint; with the server stopped it says nothing is listening.
+- [ ] With a cloud provider, the first Run shows the consent dialog; Cancel starts nothing; "Only for this session" asks again next session; the other choice does not ask again until **Ask again before sending screenshots** is pressed in Settings.
+- [ ] While a cloud session runs the banner is visible and the menu bar icon is the cloud one; with LM Studio or Ollama there is no banner and no dialog.
+- [ ] Commands start executing while the model is still writing (watch the log: lines appear one by one, not all at the end).
+- [ ] Stop and taking over the mouse cancel an in-flight request (the server log shows the connection closing).
+- [ ] After a session, the Latency panel shows numbers and `~/Library/Logs/Freefall/Latency/` has a new `.jsonl` file with no API key in it.
+- [ ] Typing an `http://` address for a public host in Settings is refused with a message asking for `https://`; `http://localhost…` and LAN addresses are accepted.
+- [ ] The key survives a restart; rebuilding with an ad-hoc signature may ask for Keychain access again (sign with a stable identity to avoid that).
+
 ## Displays
 
 - [ ] With two displays, the overlay and pointer mapping are right on the main display.

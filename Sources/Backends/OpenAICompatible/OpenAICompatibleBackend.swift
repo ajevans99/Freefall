@@ -50,6 +50,10 @@ public struct OpenAICompatibleBackend: ModelBackend {
   }
 
   func urlRequest(for request: ModelRequest) throws -> URLRequest {
+    guard configuration.allowsCleartext else {
+      throw OpenAIBackendError.insecureConnection(
+        provider: configuration.name, host: configuration.host ?? "this server")
+    }
     if configuration.isRemote, !configuration.hasAPIKey {
       throw OpenAIBackendError.missingAPIKey(provider: configuration.name)
     }
@@ -166,6 +170,12 @@ public struct ConnectionReport: Hashable, Sendable {
   public var reply: String
   public var timeToFirstText: TimeInterval?
   public var total: TimeInterval
+
+  public init(reply: String, timeToFirstText: TimeInterval?, total: TimeInterval) {
+    self.reply = reply
+    self.timeToFirstText = timeToFirstText
+    self.total = total
+  }
 }
 
 extension OpenAICompatibleBackend {

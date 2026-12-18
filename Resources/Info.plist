@@ -32,5 +32,10 @@
   <string>Freefall looks at your screen so it can see what you want help with.</string>
   <key>NSHumanReadableCopyright</key>
   <string>MIT License</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
 </dict>
 </plist>

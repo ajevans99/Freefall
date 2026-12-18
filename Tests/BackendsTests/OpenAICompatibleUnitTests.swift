@@ -65,6 +65,25 @@ import Testing
     #expect(Self.configuration(url).isRemote)
   }
 
+  @Test(arguments: [
+    "localhost", "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.1.9",
+    "169.254.1.1", "mac-studio.local", "mac-studio", "fe80::1", "fd12::1", "::1",
+  ])
+  func hostsOnYourOwnNetworkMayUsePlainHTTP(host: String) {
+    #expect(OpenAICompatibleConfiguration.isPrivateNetworkHost(host))
+  }
+
+  @Test(arguments: [
+    "8.8.8.8", "172.32.0.1", "172.15.0.1", "203.0.113.5", "api.openai.com", "192.169.0.1",
+    "2001:db8::1", "fcexample.com", "10.0.0.2.evil.com",
+  ])
+  func publicHostsMustUseHTTPS(host: String) {
+    let authority = host.contains(":") ? "[\(host)]" : host
+    #expect(!OpenAICompatibleConfiguration.isPrivateNetworkHost(host))
+    #expect(!Self.configuration("http://\(authority)/v1").allowsCleartext)
+    #expect(Self.configuration("https://\(authority)/v1").allowsCleartext)
+  }
+
   @Test func theEndpointIsAppendedWithoutDoubledSlashes() {
     #expect(Self.configuration("https://api.openai.com/v1").endpoint.absoluteString == "https://api.openai.com/v1/chat/completions")
     #expect(Self.configuration("https://api.openai.com/v1/").endpoint.absoluteString == "https://api.openai.com/v1/chat/completions")

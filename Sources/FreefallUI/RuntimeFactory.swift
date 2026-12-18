@@ -6,11 +6,18 @@ import Foundation
 
 public struct RuntimeSetup: Sendable {
   public var backend: BackendKind
+  public var provider: OpenAICompatibleConfiguration?
   public var dryRun: Bool
   public var overlay: OverlayController
 
-  public init(backend: BackendKind, dryRun: Bool, overlay: OverlayController) {
+  public init(
+    backend: BackendKind,
+    provider: OpenAICompatibleConfiguration? = nil,
+    dryRun: Bool,
+    overlay: OverlayController
+  ) {
     self.backend = backend
+    self.provider = provider
     self.dryRun = dryRun
     self.overlay = overlay
   }
@@ -26,10 +33,14 @@ public struct RuntimeFactory: Sendable {
 
 struct UnimplementedRuntimeFactory: Error {}
 
+struct MissingProviderConfiguration: Error, LocalizedError {
+  var errorDescription: String? { "The model provider is not set up. Open Settings to finish it." }
+}
+
 extension RuntimeFactory: DependencyKey {
   public static var liveValue: RuntimeFactory {
     RuntimeFactory { setup in
-      makeLiveRuntime(setup)
+      try makeLiveRuntime(setup)
     }
   }
 
@@ -39,17 +50,24 @@ extension RuntimeFactory: DependencyKey {
 }
 
 @MainActor
-private func makeLiveRuntime(_ setup: RuntimeSetup) -> ClientRuntime {
+private func makeLiveRuntime(_ setup: RuntimeSetup) throws -> ClientRuntime {
   let backend: any ModelBackend
+  var configuration = EngineConfiguration()
   switch setup.backend {
   case .demo:
     backend = ScriptedBackend.demo()
+  case .openAICompatible:
+    guard let provider = setup.provider else { throw MissingProviderConfiguration() }
+    backend = OpenAICompatibleBackend(configuration: provider)
+    if let effort = provider.reasoningEffort, effort != "none", effort != "minimal" {
+      configuration.modelOptions.maxOutputTokens = 4096
+    }
   }
 
   let engine = withDependencies {
     $0.modelBackend = backend
   } operation: {
-    Engine()
+    Engine(configuration: configuration)
   }
 
   let executor: any InputExecuting

@@ -2,6 +2,7 @@ import Foundation
 
 public enum OpenAIBackendError: Error, Hashable, Sendable, CustomStringConvertible, LocalizedError {
   case missingAPIKey(provider: String)
+  case insecureConnection(provider: String, host: String)
   case unauthorized(provider: String, message: String?)
   case rateLimited(provider: String, retryAfter: TimeInterval?, message: String?)
   case rejected(provider: String, status: Int, message: String?)
@@ -14,6 +15,8 @@ public enum OpenAIBackendError: Error, Hashable, Sendable, CustomStringConvertib
     switch self {
     case .missingAPIKey(let provider):
       return "\(provider) needs an API key. Add one in Settings."
+    case .insecureConnection(_, let host):
+      return "Freefall will not send your screenshots and API key to \(host) over unencrypted http. Use an https:// address; plain http is only allowed for servers on your own network."
     case .unauthorized(let provider, let message):
       return "\(provider) rejected the API key" + Self.detail(message)
     case .rateLimited(let provider, let retryAfter, let message):

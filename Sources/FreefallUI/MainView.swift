@@ -29,11 +29,33 @@ public struct MainView: View {
         logPane
       }
       .frame(minHeight: 220)
+      if !model.latency.isEmpty {
+        LatencyView(
+          summary: model.latencySummary, logURL: model.latencyLogURL,
+          showLogs: { model.showLatencyLogsButtonTapped() })
+      }
       footer
     }
     .padding(20)
     .frame(minWidth: 720, minHeight: 600)
     .task { await model.task() }
+    .confirmationDialog(
+      "Send screenshots to \(model.pendingConsent?.host ?? "this server")?",
+      isPresented: $model.pendingConsent.isPresented,
+      presenting: model.pendingConsent
+    ) { consent in
+      Button("Send screenshots to \(consent.host)") {
+        Task { await model.consentButtonTapped(consent, remember: true) }
+      }
+      Button("Only for this session") {
+        Task { await model.consentButtonTapped(consent, remember: false) }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { consent in
+      Text(
+        "While a task runs, Freefall sends screenshots of your display, and what you ask it to do, to \(consent.host) using your \(consent.providerName) API key. Screenshots can show anything visible on screen, including private windows. Nothing is sent when no task is running."
+      )
+    }
   }
 
   private var header: some View {
@@ -55,7 +77,7 @@ public struct MainView: View {
 
   private var cloudBanner: some View {
     Label(
-      "Screenshots are sent to \(model.activeBackend?.name ?? model.backend.title) while a task runs.",
+      "Screenshots are sent to \(model.backendName) while a task runs.",
       systemImage: "icloud.and.arrow.up"
     )
     .font(.callout)
@@ -66,16 +88,7 @@ public struct MainView: View {
 
   private var setup: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Picker("Model", selection: $model.backend) {
-        ForEach(BackendKind.allCases) { kind in
-          Text(kind.title).tag(kind)
-        }
-      }
-      .pickerStyle(.menu)
-      .frame(maxWidth: 360)
-      Text(model.backend.detail)
-        .font(.caption)
-        .foregroundStyle(.secondary)
+      BackendPickerView(settings: model.settings)
       Toggle("Dry run: show what Freefall would do without moving or typing", isOn: $model.dryRun)
     }
     .disabled(model.isSessionActive)

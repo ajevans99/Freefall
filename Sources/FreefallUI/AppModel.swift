@@ -1,3 +1,4 @@
+import Backends
 import Client
 import CommandLanguage
 import CoreGraphics
@@ -9,9 +10,21 @@ import Observation
 @MainActor
 @Observable
 public final class AppModel {
+  public struct CloudConsent: Hashable, Identifiable, Sendable {
+    public var host: String
+    public var providerName: String
+    public var id: String { host }
+
+    public init(host: String, providerName: String) {
+      self.host = host
+      self.providerName = providerName
+    }
+  }
+
   public var prompt = ""
-  public var backend = BackendKind.demo
   public var dryRun = false
+  public let settings = SettingsModel()
+  public var pendingConsent: CloudConsent?
   public private(set) var permissions: Permissions
   public private(set) var status = EngineStatus.idle
   public private(set) var log: [LogEntry] = []
@@ -20,11 +33,14 @@ public final class AppModel {
   public private(set) var isSessionActive = false
   public private(set) var stopShortcut: String?
   public private(set) var startError: String?
+  public private(set) var latency = LatencyRecorder()
+  public private(set) var latencyLogURL: URL?
   public let overlay = OverlayController()
 
   @ObservationIgnored @Dependency(\.permissions) private var permissionsClient
   @ObservationIgnored @Dependency(\.runtimeFactory) private var runtimeFactory
   @ObservationIgnored @Dependency(\.stopHotkey) private var stopHotkey
+  @ObservationIgnored @Dependency(\.latencyLog) private var latencyLog
   @ObservationIgnored @Dependency(\.continuousClock) private var clock
   @ObservationIgnored @Dependency(\.date.now) private var now
 
@@ -32,6 +48,7 @@ public final class AppModel {
   @ObservationIgnored private var lingerTask: Task<Void, Never>?
   @ObservationIgnored private var nextLogID = 1
   @ObservationIgnored private var lastPreviewAt = Date.distantPast
+  @ObservationIgnored private var consentedOnce: Set<String> = []
 
   public init() {
     @Dependency(\.permissions) var client
@@ -58,7 +75,16 @@ public final class AppModel {
   }
 
   public var sendsScreenshotsOffDevice: Bool {
-    activeBackend?.isRemote ?? backend.sendsScreenshotsOffDevice
+    activeBackend?.isRemote ?? settings.sendsScreenshotsOffDevice
+  }
+
+  public var backendName: String {
+    activeBackend?.name
+      ?? (settings.backend == .demo ? settings.backend.title : settings.providerTitle)
+  }
+
+  public var latencySummary: LatencySummary {
+    latency.summary
   }
 
   public var statusText: String {
@@ -83,6 +109,7 @@ public final class AppModel {
   }
 
   public func task() async {
+    await settings.task()
     stopShortcut = stopHotkey.register { [weak self] in
       Task { await self?.stopHotkeyPressed() }
     }
@@ -112,11 +139,32 @@ public final class AppModel {
       return
     }
 
+    var provider: OpenAICompatibleConfiguration?
+    if settings.backend == .openAICompatible {
+      settings.persist()
+      guard let configuration = settings.configuration else {
+        startError = settings.validationMessage
+        return
+      }
+      if configuration.isRemote {
+        guard let host = configuration.host else {
+          startError = "The server address has no host name."
+          return
+        }
+        if !settings.hasConsent(for: host), !consentedOnce.contains(host) {
+          pendingConsent = CloudConsent(host: host, providerName: configuration.name)
+          return
+        }
+      }
+      provider = configuration
+    }
+
     startError = nil
     let runtime: ClientRuntime
     do {
       runtime = try runtimeFactory.make(
-        RuntimeSetup(backend: backend, dryRun: dryRun, overlay: overlay))
+        RuntimeSetup(
+          backend: settings.backend, provider: provider, dryRun: dryRun, overlay: overlay))
       try await runtime.start()
     } catch {
       startError = error.localizedDescription
@@ -125,8 +173,29 @@ public final class AppModel {
     self.runtime = runtime
     isSessionActive = true
     status = .idle
+    latency.removeAll()
+    latencyLogURL = nil
     send(text, to: runtime)
     await consume(runtime)
+  }
+
+  public func consentButtonTapped(_ consent: CloudConsent, remember: Bool) async {
+    pendingConsent = nil
+    if remember {
+      settings.recordConsent(for: consent.host)
+    } else {
+      consentedOnce.insert(consent.host)
+    }
+    await runButtonTapped()
+    consentedOnce.remove(consent.host)
+  }
+
+  public func consentDeclined() {
+    pendingConsent = nil
+  }
+
+  public func showLatencyLogsButtonTapped() {
+    latencyLog.reveal()
   }
 
   public func stopButtonTapped() async {
@@ -167,6 +236,7 @@ public final class AppModel {
     for await event in runtime.events {
       handle(event, runtime: runtime)
     }
+    saveLatencyLog()
     lingerTask?.cancel()
     lingerTask = nil
     self.runtime = nil
@@ -190,6 +260,7 @@ public final class AppModel {
   }
 
   private func handle(_ event: EngineEvent, runtime: ClientRuntime) {
+    latency.record(event)
     switch event {
     case .command(let envelope):
       append(.command, envelope.command.line)
@@ -203,15 +274,31 @@ public final class AppModel {
       append(.warning, "Could not run “\(error.line)”: \(error.message)")
     case .backendActive(let descriptor):
       activeBackend = descriptor
-    case .turnLatency(let latency):
-      let total = latency.finishedAt.timeIntervalSince(latency.requestSentAt)
-      let first = latency.firstChunkAt.map { $0.timeIntervalSince(latency.requestSentAt) }
-      append(
-        .timing,
-        "\(latency.turn): first words \(first.map(Self.milliseconds) ?? "–"), reply \(Self.milliseconds(total))"
-      )
+    case .turnLatency(let turn):
+      let total = turn.finishedAt.timeIntervalSince(turn.requestSentAt)
+      let first = turn.firstChunkAt.map { $0.timeIntervalSince(turn.requestSentAt) }
+      var text =
+        "\(turn.turn): first words \(first.map(Self.milliseconds) ?? "–"), reply \(Self.milliseconds(total))"
+      if let input = turn.usage?.inputTokens, let cached = turn.usage?.cachedInputTokens {
+        text += ", \(cached)/\(input) prompt tokens cached"
+      }
+      append(.timing, text)
     case .commandLatency, .finished:
       break
+    }
+  }
+
+  private func saveLatencyLog() {
+    guard !latency.isEmpty else { return }
+    let stamp = now.formatted(
+      .iso8601.year().month().day().time(includingFractionalSeconds: false)
+        .timeSeparator(.omitted).dateSeparator(.omitted))
+    do {
+      let url = try latencyLog.write(try latency.jsonLines(), "latency-\(stamp).jsonl")
+      latencyLogURL = url
+      append(.timing, "Latency log saved to \(url.path)")
+    } catch {
+      append(.warning, "Could not save the latency log: \(error.localizedDescription)")
     }
   }
 
