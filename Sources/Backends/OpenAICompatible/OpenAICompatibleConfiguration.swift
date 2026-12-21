@@ -122,6 +122,20 @@ public struct OpenAICompatibleConfiguration: Hashable, Sendable {
     !(apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
   }
 
+  /// `true` for OpenAI's own API, whatever preset was used to reach it.
+  public var isOpenAIPlatform: Bool {
+    host?.lowercased() == "api.openai.com"
+  }
+
+  /// OpenAI rejects `max_tokens` for current models, so its own API always gets `max_completion_tokens`.
+  public var effectiveTokenLimitField: TokenLimitField {
+    isOpenAIPlatform ? .maxCompletionTokens : tokenLimitField
+  }
+
+  public var effectiveSendsPromptCacheKey: Bool {
+    sendsPromptCacheKey || isOpenAIPlatform
+  }
+
   public var descriptor: BackendDescriptor {
     BackendDescriptor(name: name, isRemote: isRemote, host: host)
   }

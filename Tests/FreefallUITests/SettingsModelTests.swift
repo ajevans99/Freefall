@@ -93,7 +93,7 @@ struct SettingsModelTests {
     let configuration = try #require(model.configuration)
     #expect(configuration.name == "OpenAI")
     #expect(configuration.endpoint.absoluteString == "https://api.openai.com/v1/chat/completions")
-    #expect(configuration.model == "gpt-4.1-mini")
+    #expect(configuration.model == "gpt-6-luna")
     #expect(configuration.apiKey == "sk-1234")
     #expect(configuration.tokenLimitField == .maxCompletionTokens)
     #expect(configuration.reasoningEffort == "minimal")
@@ -161,7 +161,7 @@ struct SettingsModelTests {
     #expect(keychain.values["openAI"] == "sk-openai-new")
     #expect(model.apiKey == "sk-or")
     #expect(model.baseURL == "https://openrouter.ai/api/v1")
-    #expect(model.model == "openai/gpt-4.1-mini")
+    #expect(model.model == "openai/gpt-6-luna")
     #expect(store.current.preset == .openRouter)
   }
 

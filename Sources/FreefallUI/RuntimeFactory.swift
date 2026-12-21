@@ -59,9 +59,7 @@ private func makeLiveRuntime(_ setup: RuntimeSetup) throws -> ClientRuntime {
   case .openAICompatible:
     guard let provider = setup.provider else { throw MissingProviderConfiguration() }
     backend = OpenAICompatibleBackend(configuration: provider)
-    if let effort = provider.reasoningEffort, effort != "none", effort != "minimal" {
-      configuration.modelOptions.maxOutputTokens = 4096
-    }
+    configuration.modelOptions.maxOutputTokens = outputTokenBudget(for: provider)
   }
 
   let engine = withDependencies {
@@ -90,6 +88,15 @@ private func makeLiveRuntime(_ setup: RuntimeSetup) throws -> ClientRuntime {
     executor: executor,
     overlay: setup.overlay,
     makeMonitor: makeMonitor)
+}
+
+/// Reasoning tokens count against the reply limit, so a model that thinks before it answers needs
+/// more room than the bare command. Hosted models such as OpenAI's reason by default when no effort
+/// is set; local ones usually don't, and keep the tighter cap that stops a looping reply sooner.
+func outputTokenBudget(for provider: OpenAICompatibleConfiguration) -> Int {
+  let reasons =
+    provider.reasoningEffort.map { $0 != "none" && $0 != "minimal" } ?? provider.isRemote
+  return reasons ? 4096 : EngineConfiguration().modelOptions.maxOutputTokens
 }
 
 extension DependencyValues {

@@ -32,8 +32,8 @@ public enum ProviderPreset: String, CaseIterable, Identifiable, Hashable, Sendab
 
   public var defaultModel: String {
     switch self {
-    case .openAI: return "gpt-4.1-mini"
-    case .openRouter: return "openai/gpt-4.1-mini"
+    case .openAI: return "gpt-6-luna"
+    case .openRouter: return "openai/gpt-6-luna"
     case .lmStudio: return ""
     case .ollama: return "qwen2.5vl:7b"
     case .custom: return ""

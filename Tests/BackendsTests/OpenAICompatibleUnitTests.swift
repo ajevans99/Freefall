@@ -171,6 +171,21 @@ import Testing
     #expect(modern["max_tokens"] == nil)
   }
 
+  @Test func openAIsOwnAPIGetsItsFieldsWhateverThePreset() throws {
+    let body = try Self.json(
+      ChatCompletionsBody(
+        request: Self.request(),
+        configuration: Self.configuration {
+          $0.baseURL = URL(string: "https://API.openai.com/v1")!
+          $0.tokenLimitField = .maxTokens
+          $0.sendsPromptCacheKey = false
+        }
+      ) { _ in nil })
+    #expect(body["max_completion_tokens"] as? Int == 300)
+    #expect(body["max_tokens"] == nil)
+    #expect(body["prompt_cache_key"] as? String == "00000000-0000-0000-0000-0000000000AB")
+  }
+
   @Test func optionalFieldsAreOnlySentWhenConfigured() throws {
     let plain = try Self.json(
       ChatCompletionsBody(request: Self.request(), configuration: Self.configuration { $0.includeUsage = false }) { _ in nil })
