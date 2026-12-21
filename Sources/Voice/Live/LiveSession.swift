@@ -1,3 +1,4 @@
+import Engine
 import Foundation
 
 /// How a GPT-Live session ended, with the final billable duration when OpenAI confirmed it.
@@ -76,6 +77,12 @@ public actor LiveSession {
       }
     }
 
+    let clock = self.clock
+    let timer = Task { [weak self] in
+      do { try await clock.sleep(for: timeout) } catch { return }
+      await self?.failStart(LiveConnectionError.timedOut("waiting for session.started"))
+    }
+    defer { timer.cancel() }
     do {
       return try await withCheckedThrowingContinuation { continuation in
         if let sessionID {
@@ -86,11 +93,6 @@ public actor LiveSession {
           continuation.resume(throwing: LiveConnectionError.closedBeforeStart)
         } else {
           startWaiter = continuation
-          let clock = self.clock
-          Task { [weak self] in
-            try? await clock.sleep(for: timeout)
-            await self?.failStart(LiveConnectionError.timedOut("waiting for session.started"))
-          }
         }
       }
     } catch {
@@ -114,21 +116,26 @@ public actor LiveSession {
     await transport.setMicrophoneMuted(muted)
   }
 
+  public func shareFrame(_ frame: Frame) async {
+    await transport.shareFrame(frame)
+  }
+
   /// Asks the session to close and waits (up to `timeout`) for `session.closed` with the final usage,
   /// then drops the connection.
   public func close(timeout: Duration = .seconds(15)) async -> LiveSessionSummary {
     if !ended, sessionID != nil {
+      let clock = self.clock
+      let timer = Task { [weak self] in
+        do { try await clock.sleep(for: timeout) } catch { return }
+        await self?.stopWaitingForClose()
+      }
+      defer { timer.cancel() }
       _ = try? await send(.close)
       await withCheckedContinuation { continuation in
         if ended {
           continuation.resume()
         } else {
           closeWaiters.append(continuation)
-          let clock = self.clock
-          Task { [weak self] in
-            try? await clock.sleep(for: timeout)
-            await self?.stopWaitingForClose()
-          }
         }
       }
     }
