@@ -13,6 +13,7 @@ let package = Package(
     .library(name: "Engine", targets: ["Engine"]),
     .library(name: "Backends", targets: ["Backends"]),
     .library(name: "Client", targets: ["Client"]),
+    .library(name: "Voice", targets: ["Voice"]),
   ],
   dependencies: [
     .package(url: "https://github.com/pointfreeco/swift-dependencies", from: "1.9.0"),
@@ -41,6 +42,13 @@ let package = Package(
         "CommandLanguage",
         "Engine",
         .product(name: "Dependencies", package: "swift-dependencies"),
+      ]
+    ),
+    .target(
+      name: "Voice",
+      dependencies: [
+        "CommandLanguage",
+        "Engine",
       ]
     ),
     .executableTarget(
@@ -93,6 +101,14 @@ let package = Package(
         .product(name: "Clocks", package: "swift-clocks"),
         .product(name: "CustomDump", package: "swift-custom-dump"),
         .product(name: "DependenciesTestSupport", package: "swift-dependencies"),
+      ]
+    ),
+    .testTarget(
+      name: "VoiceTests",
+      dependencies: [
+        "Voice",
+        .product(name: "Clocks", package: "swift-clocks"),
+        .product(name: "CustomDump", package: "swift-custom-dump"),
       ]
     ),
     .testTarget(
