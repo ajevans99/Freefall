@@ -69,6 +69,27 @@ Run these with a model or script that issues one command each, and check the res
 - [ ] Typing an `http://` address for a public host in Settings is refused with a message asking for `https://`; `http://localhost…` and LAN addresses are accepted.
 - [ ] The key survives a restart; rebuilding with an ad-hoc signature may ask for Keychain access again (sign with a stable identity to avoid that).
 
+## Voice (GPT-Live)
+
+These need a real microphone, speakers and an OpenAI key with GPT-Live access. A minute of talking costs about $0.05 ($0.07 with screen video).
+
+- [ ] In Settings → Voice, **Test voice** reports how fast GPT-Live answered. With a wrong key it shows OpenAI's complaint.
+- [ ] With the OpenAI provider selected, the voice section says it uses that key. With another provider it shows its own key field, and both keys survive a restart.
+- [ ] The first **Talk** asks for the Microphone (the checklist gains a Microphone row), then shows the voice consent dialog. Cancel starts nothing; "Only this time" asks again next time; "Start voice" doesn't ask again until **Ask again before starting voice**.
+- [ ] Turning on **Share my screen with GPT-Live** after agreeing to audio only asks again, and the dialog mentions the screen.
+- [ ] Denying the Microphone shows an error and starts nothing; typed tasks still run.
+- [ ] While voice is on, the banner and the menu bar waveform are visible, and macOS's orange microphone indicator is on. After **End voice** all three go away.
+- [ ] Ask for something ("open Calculator"). GPT-Live acknowledges, Freefall does it, and GPT-Live says the result in a sentence. Your words and its replies appear in the log as captions.
+- [ ] Ask for something long, then say "stop". Freefall stops at once, even if GPT-Live is still talking, and GPT-Live doesn't start the task again.
+- [ ] Talk over GPT-Live while it is speaking. It stops talking and listens; a task that is running carries on.
+- [ ] During a `confirm` countdown, "yes" runs it now, "no" cancels it (status "Paused: you said no"), and saying nothing lets it run when the countdown ends.
+- [ ] With speakers (not headphones) at normal volume, GPT-Live doesn't hear itself and answer its own voice.
+- [ ] **Mute** stops sending your voice (GPT-Live doesn't react to speech) and **Unmute** resumes.
+- [ ] Type a prompt while voice is on. The task runs, and asking GPT-Live "what did I just ask for?" gets a sensible answer.
+- [ ] Stay quiet with no task running. Voice ends after the configured quiet minutes, and the log shows the billed seconds.
+- [ ] With screen sharing on, ask "what's on my screen?". GPT-Live describes it; small text may be wrong.
+- [ ] After a voice session, the latency panel shows the voice rows and the billed seconds, and the `.jsonl` file has `delegation` and `voice_session` lines and no API key.
+
 ## Displays
 
 - [ ] With two displays, the overlay and pointer mapping are right on the main display.
