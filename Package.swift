@@ -19,6 +19,7 @@ let package = Package(
     .package(url: "https://github.com/pointfreeco/swift-dependencies", from: "1.9.0"),
     .package(url: "https://github.com/pointfreeco/swift-custom-dump", from: "1.3.0"),
     .package(url: "https://github.com/pointfreeco/swift-clocks", from: "1.0.0"),
+    .package(url: "https://github.com/livekit/webrtc-xcframework.git", exact: "150.7871.10"),
   ],
   targets: [
     .target(name: "CommandLanguage"),
@@ -51,10 +52,30 @@ let package = Package(
         "Engine",
       ]
     ),
+    // WebRTC for the app's voice conversations. Kept out of FreefallUI so that test bundles never
+    // load the framework.
+    .target(
+      name: "VoiceWebRTC",
+      dependencies: [
+        "Engine",
+        "Voice",
+        .product(name: "LiveKitWebRTC", package: "webrtc-xcframework"),
+      ]
+    ),
     .executableTarget(
       name: "Freefall",
       dependencies: [
-        "FreefallUI"
+        "FreefallUI",
+        "Voice",
+        "VoiceWebRTC",
+      ],
+      linkerSettings: [
+        // LiveKitWebRTC.framework sits next to the binary in a build folder (`swift run`) and in
+        // Contents/Frameworks inside Freefall.app (scripts/bundle.sh).
+        .unsafeFlags([
+          "-Xlinker", "-rpath", "-Xlinker", "@executable_path",
+          "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+        ])
       ]
     ),
     .target(
@@ -64,6 +85,7 @@ let package = Package(
         "Client",
         "CommandLanguage",
         "Engine",
+        "Voice",
         .product(name: "Dependencies", package: "swift-dependencies"),
       ]
     ),
@@ -109,6 +131,17 @@ let package = Package(
         "Voice",
         .product(name: "Clocks", package: "swift-clocks"),
         .product(name: "CustomDump", package: "swift-custom-dump"),
+      ]
+    ),
+    .testTarget(
+      name: "VoiceWebRTCTests",
+      dependencies: [
+        "VoiceWebRTC",
+        .product(name: "CustomDump", package: "swift-custom-dump"),
+      ],
+      linkerSettings: [
+        // VoiceWebRTCTests.xctest/Contents/MacOS → the build folder holding LiveKitWebRTC.framework.
+        .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@loader_path/../../.."])
       ]
     ),
     .testTarget(

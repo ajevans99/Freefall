@@ -20,10 +20,15 @@ swift build -c "$CONFIG" --product Freefall
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN_DIR/Freefall" "$APP/Contents/MacOS/Freefall"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+# WebRTC for voice conversations. ditto keeps the framework's symlinks; the binary finds it through
+# its @executable_path/../Frameworks rpath (see Package.swift).
+ditto "$BIN_DIR/LiveKitWebRTC.framework" "$APP/Contents/Frameworks/LiveKitWebRTC.framework"
 
+# Inside out: the embedded framework first, then the app.
+codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$APP/Contents/Frameworks/LiveKitWebRTC.framework"
 codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$APP"
 codesign --verify --strict "$APP"
 
