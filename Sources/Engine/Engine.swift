@@ -156,15 +156,15 @@ public actor Engine {
       guard turn != nil else { return }
       cancelActiveTurn()
       emit(.cancelPending)
-      let device =
+      let what =
         switch scope {
-        case .pointer: "mouse"
-        case .keyboard: "keyboard"
-        case .all: "mouse and keyboard"
+        case .pointer: "The user took over the mouse while you were working"
+        case .keyboard: "The user took over the keyboard while you were working"
+        case .all: "The user took over the mouse and keyboard while you were working"
+        case .voice: "The user said no to the action you were about to take"
         }
       pendingNotes.append(
-        "The user took over the \(device) while you were working, so your remaining commands were discarded. Do not continue until they tell you to."
-      )
+        "\(what), so your remaining commands were discarded. Do not continue until they tell you to.")
       setStatus(.paused(scope))
 
     case .stop:

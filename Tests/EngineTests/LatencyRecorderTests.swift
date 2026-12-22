@@ -137,4 +137,32 @@ import Testing
     let turn = try #require(lines[2]["turn"] as? [String: Any])
     #expect(abs((turn["firstChunkAt"] as? Double ?? 0) - 1_000.4) < 1e-5)
   }
+
+  @Test func voiceRequestsAreSummarizedWithoutTheOnesThatWereIgnored() throws {
+    var recorder = LatencyRecorder()
+    recorder.record(
+      VoiceLatency(
+        delegation: "del_1", speechEndToDelegationMilliseconds: 400, delegatedAt: Self.at(0),
+        handedOffAt: Self.at(0.1), firstCommandAt: Self.at(1.5), resultSentAt: Self.at(6), outcome: .finished))
+    recorder.record(
+      VoiceLatency(
+        delegation: "del_2", speechEndToDelegationMilliseconds: 300, delegatedAt: Self.at(10), outcome: .ignored))
+    recorder.record(
+      VoiceSessionRecord(
+        startedAt: Self.at(-5), endedAt: Self.at(20), usageSeconds: 25, confirmed: true, reason: "close_requested"))
+
+    let summary = recorder.summary
+    #expect(summary.delegations == 1)
+    #expect(summary.speechEndToDelegation?.p50 == 0.4)
+    #expect(summary.delegationToFirstCommand?.p50 == 1.5)
+    #expect(summary.delegationToResult?.p50 == 6)
+    #expect(summary.voiceSeconds == 25)
+
+    let lines = try recorder.jsonLines().split(separator: "\n").map { line in
+      try! JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
+    }
+    #expect(lines.map { $0["type"] as? String } == ["session", "delegation", "delegation", "voice_session"])
+    let session = try #require(lines[3]["voice_session"] as? [String: Any])
+    #expect(session["usageSeconds"] as? Int == 25)
+  }
 }

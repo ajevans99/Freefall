@@ -28,6 +28,8 @@ public actor ClientRuntime {
     case commandResult(CommandResult)
     /// Something the user should know that is not part of the engine's story, such as a failed zoom.
     case notice(String)
+    /// A confirm countdown started, or ended (`nil`) because it ran out, was answered or was cancelled.
+    case confirm(Command.Confirm?)
   }
 
   /// Builds the monitor and starts it. Throws if input monitoring is not allowed.
@@ -111,6 +113,21 @@ public actor ClientRuntime {
     engine.send(.utterance(utterance))
   }
 
+  /// Runs the action behind the confirm countdown now, as Tab does.
+  public func proceedConfirm() async {
+    await runner?.proceedConfirm()
+  }
+
+  /// Cancels the confirm countdown and pauses the task, as Esc does, for a "no" said out loud.
+  /// Returns `false` if no countdown was running, because it had already run out.
+  @discardableResult
+  public func declineConfirm() async -> Bool {
+    let armed = await runner?.isConfirmArmed ?? false
+    engine.send(.userIntervened(.voice, at: now))
+    await runner?.cancelAll()
+    return armed
+  }
+
   /// Emergency stop: ends the task and cancels whatever is queued or in progress, right now.
   public func stop() async {
     engine.send(.stop)
@@ -150,8 +167,9 @@ public actor ClientRuntime {
           engine.send(.commandFinished(result))
           sink.yield(.commandResult(result))
         },
-        onConfirmChange: { armed in
-          monitor?.setConfirmArmed(armed)
+        onConfirmChange: { confirm in
+          monitor?.setConfirmArmed(confirm != nil)
+          sink.yield(.confirm(confirm))
         })
     }
   }

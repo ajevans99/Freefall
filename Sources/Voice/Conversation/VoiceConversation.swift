@@ -9,15 +9,16 @@ public struct VoiceTaskControl: Sendable {
   public var send: @Sendable (String) async -> Void
   /// Runs the action behind a confirm countdown now.
   public var proceedConfirm: @Sendable () async -> Void
-  /// Cancels the action behind a confirm countdown, like pressing Esc.
-  public var declineConfirm: @Sendable () async -> Void
+  /// Cancels the action behind a confirm countdown and pauses, like pressing Esc. Returns `false` if
+  /// the countdown had already run out, so the action happened.
+  public var declineConfirm: @Sendable () async -> Bool
   /// Emergency stop, like the Stop button.
   public var stop: @Sendable () async -> Void
 
   public init(
     send: @escaping @Sendable (String) async -> Void,
     proceedConfirm: @escaping @Sendable () async -> Void,
-    declineConfirm: @escaping @Sendable () async -> Void,
+    declineConfirm: @escaping @Sendable () async -> Bool,
     stop: @escaping @Sendable () async -> Void
   ) {
     self.send = send
@@ -130,7 +131,6 @@ public actor VoiceConversation {
   private var active: VoiceLatency?
   private var awaitingAcknowledgement: [String: VoiceLatency] = [:]
   /// The next pause was caused by a spoken "no", not by the user taking over.
-  private var pauseFromSpokenDecline = false
   private var idleFor: Duration = .zero
   private var ended = false
 
@@ -228,10 +228,15 @@ public actor VoiceConversation {
         taskRunning = false
       case .paused(let scope):
         taskRunning = false
-        if pauseFromSpokenDecline {
-          pauseFromSpokenDecline = false
-        } else {
-          let what = scope == .pointer ? "the mouse" : scope == .keyboard ? "the keyboard" : "the mouse and keyboard"
+        let what: String? =
+          switch scope {
+          case .pointer: "the mouse"
+          case .keyboard: "the keyboard"
+          case .all: "the mouse and keyboard"
+          // Already said when the user's "no" was acted on.
+          case .voice: nil
+          }
+        if let what {
           await append(
             .thinking,
             "The user took over \(what), so Freefall paused. It continues when the user asks it to.",
@@ -372,13 +377,15 @@ public actor VoiceConversation {
       sink.yield(.heard(intent))
       await append(.thinking, "The user said yes, so Freefall went ahead.", delegationID: active?.delegation)
     case .decline:
+      let label = confirm?.label ?? "that action"
       confirm = nil
-      pauseFromSpokenDecline = true
-      await control.declineConfirm()
+      let cancelled = await control.declineConfirm()
       sink.yield(.heard(intent))
-      await append(
-        .thinking, "The user said no, so Freefall cancelled that action and paused. It continues when asked.",
-        delegationID: active?.delegation)
+      let text =
+        cancelled
+        ? "The user said no, so Freefall cancelled \"\(label)\" and paused. It continues when asked."
+        : "The user said no, but the countdown had already run out, so \"\(label)\" happened. Freefall paused. It continues when asked."
+      await append(.thinking, text, delegationID: active?.delegation)
     }
   }
 
@@ -421,7 +428,7 @@ public actor VoiceConversation {
     let request = Self.request(from: handoff)
     latency.handedOffAt = now()
     active = latency
-    await control.send(request)
+    await control.send(request + "\n" + Self.engineNote)
     sink.yield(.delegated(request))
   }
 
@@ -432,6 +439,12 @@ public actor VoiceConversation {
     let said = String(handoff.assistantText.suffix(400))
     return handoff.userText + "\n\(Transcript.appNotePrefix) Before this, the voice assistant said: \"\(said)\""
   }
+
+  /// Goes with every spoken request instead of living in the system prompt, so the prompt (and its
+  /// cache) stays the same whether or not a voice conversation is on.
+  static let engineNote =
+    "\(Transcript.appNotePrefix) This was spoken, so the words above are a speech transcript and may "
+    + "contain mistakes. Your done message is read aloud: one short, plain sentence."
 
   // MARK: - Sending
 

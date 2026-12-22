@@ -18,9 +18,15 @@ final class TaskRecorder: Sendable {
 
   var control: VoiceTaskControl {
     VoiceTaskControl(
-      send: { [self] text in record("send: \(text)") },
+      send: { [self] text in
+        // Every spoken request carries the same note for the engine; `spokenRequestCarriesANote` checks it.
+        record("send: \(text.replacingOccurrences(of: "\n" + VoiceConversation.engineNote, with: ""))")
+      },
       proceedConfirm: { [self] in record("proceed") },
-      declineConfirm: { [self] in record("decline") },
+      declineConfirm: { [self] in
+        record("decline")
+        return true
+      },
       stop: { [self] in record("stop") })
   }
 }
@@ -111,6 +117,34 @@ struct VoiceConversationTests {
     rig.delegate("del_1", at: 900)
     #expect(await rig.nextDelegated() == "Open Safari")
     #expect(rig.recorder.calls == ["send: Open Safari"])
+  }
+
+  @Test func aSpokenRequestTellsTheEngineItWasSpoken() async throws {
+    let recorder = Mutex<[String]>([])
+    let transport = FakeLiveTransport()
+    let clock = TestClock<Duration>()
+    let conversation = VoiceConversation(
+      session: LiveSession(transport: transport, configuration: .init(instructions: ""), clock: clock),
+      control: VoiceTaskControl(
+        send: { text in recorder.withLock { $0.append(text) } }, proceedConfirm: {}, declineConfirm: { true },
+        stop: {}),
+      clock: clock)
+    var events = conversation.events.makeAsyncIterator()
+    try await conversation.start()
+    transport.push(.inputTranscript(.init(text: "Open Safari", startMilliseconds: 0, endMilliseconds: 800)))
+    transport.push(.delegationCreated(id: "del_1", offsetMilliseconds: 900))
+    while let event = await events.next() {
+      if case .delegated = event { break }
+    }
+    expectNoDifference(
+      recorder.withLock { $0 },
+      [
+        """
+        Open Safari
+        [freefall] This was spoken, so the words above are a speech transcript and may contain mistakes. \
+        Your done message is read aloud: one short, plain sentence.
+        """
+      ])
   }
 
   @Test func whatTheAssistantJustAskedGoesAlongAsContext() async throws {
@@ -246,8 +280,18 @@ struct VoiceConversationTests {
     await rig.advance(by: .milliseconds(300))
     #expect(await rig.nextHeard() == .decline)
     #expect(rig.recorder.calls == ["decline"])
-    await rig.status(.paused(.keyboard))
+    await rig.status(.paused(.voice))
     #expect(!rig.transport.appends.contains { $0.contains("took over") })
+  }
+
+  @Test func aPhysicalTakeoverIsMentioned() async throws {
+    let rig = try await ConversationRig()
+    await rig.status(.acting(TurnID(1)))
+    await rig.status(.paused(.pointer))
+    #expect(
+      rig.transport.appends == [
+        "thinking[-]: The user took over the mouse, so Freefall paused. It continues when the user asks it to."
+      ])
   }
 
   @Test func aDelegatedYesBeforeTheSettleTimeStillAnswersTheConfirm() async throws {

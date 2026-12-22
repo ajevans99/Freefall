@@ -1,9 +1,11 @@
+import AVFoundation
 import ApplicationServices
 import CoreGraphics
 import Dependencies
 import Foundation
 
-/// The three macOS permissions Freefall needs, and how to ask for them.
+/// The macOS permissions Freefall needs, and how to ask for them. Every task needs the first three;
+/// the microphone is only for talking to Freefall.
 public struct Permissions: Hashable, Sendable {
   /// See the screen (ScreenCaptureKit).
   public var screenRecording: Bool
@@ -11,22 +13,38 @@ public struct Permissions: Hashable, Sendable {
   public var accessibility: Bool
   /// Notice when the user takes over with the mouse or keyboard.
   public var inputMonitoring: Bool
+  /// Hear the user in a voice conversation.
+  public var microphone: Bool
 
-  public init(screenRecording: Bool, accessibility: Bool, inputMonitoring: Bool) {
+  public init(screenRecording: Bool, accessibility: Bool, inputMonitoring: Bool, microphone: Bool = false) {
     self.screenRecording = screenRecording
     self.accessibility = accessibility
     self.inputMonitoring = inputMonitoring
+    self.microphone = microphone
   }
 
   public var allGranted: Bool { screenRecording && accessibility && inputMonitoring }
   public static let allGrantedForTesting = Permissions(
-    screenRecording: true, accessibility: true, inputMonitoring: true)
+    screenRecording: true, accessibility: true, inputMonitoring: true, microphone: true)
+
+  public func isGranted(_ kind: PermissionKind) -> Bool {
+    switch kind {
+    case .screenRecording: return screenRecording
+    case .accessibility: return accessibility
+    case .inputMonitoring: return inputMonitoring
+    case .microphone: return microphone
+    }
+  }
 }
 
 public enum PermissionKind: String, Hashable, Sendable, CaseIterable, Identifiable {
   case screenRecording
   case accessibility
   case inputMonitoring
+  case microphone
+
+  /// What any task needs. The microphone is asked for only when the user starts talking.
+  public static let forTasks: [PermissionKind] = [.screenRecording, .accessibility, .inputMonitoring]
 
   public var id: String { rawValue }
 
@@ -35,6 +53,7 @@ public enum PermissionKind: String, Hashable, Sendable, CaseIterable, Identifiab
     case .screenRecording: return "Screen Recording"
     case .accessibility: return "Accessibility"
     case .inputMonitoring: return "Input Monitoring"
+    case .microphone: return "Microphone"
     }
   }
 
@@ -43,6 +62,7 @@ public enum PermissionKind: String, Hashable, Sendable, CaseIterable, Identifiab
     case .screenRecording: return "Lets Freefall see your screen."
     case .accessibility: return "Lets Freefall move the pointer and type for you."
     case .inputMonitoring: return "Lets Freefall notice when you take over, so it stops."
+    case .microphone: return "Lets you talk to Freefall. Only used while a voice conversation is on."
     }
   }
 
@@ -51,6 +71,7 @@ public enum PermissionKind: String, Hashable, Sendable, CaseIterable, Identifiab
     case .screenRecording: return "Privacy_ScreenCapture"
     case .accessibility: return "Privacy_Accessibility"
     case .inputMonitoring: return "Privacy_ListenEvent"
+    case .microphone: return "Privacy_Microphone"
     }
   }
 
@@ -81,7 +102,8 @@ extension PermissionsClient: DependencyKey {
         Permissions(
           screenRecording: CGPreflightScreenCaptureAccess(),
           accessibility: AXIsProcessTrusted(),
-          inputMonitoring: CGPreflightListenEventAccess())
+          inputMonitoring: CGPreflightListenEventAccess(),
+          microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
       },
       request: { kind in
         switch kind {
@@ -90,6 +112,11 @@ extension PermissionsClient: DependencyKey {
           let key = "AXTrustedCheckOptionPrompt" as CFString
           _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
         case .inputMonitoring: _ = CGRequestListenEventAccess()
+        case .microphone:
+          // Prompts only the first time; after a "no" the System Settings pane is the way back.
+          if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+          }
         }
       })
   }

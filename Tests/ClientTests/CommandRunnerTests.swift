@@ -38,7 +38,7 @@ import Testing
               display: CGRect(x: 0, y: 0, width: 100, height: 100))
           },
           report: { log.record($0) },
-          onConfirmChange: { log.recordArmed($0) })
+          onConfirmChange: { log.recordArmed($0 != nil) })
       }
     }
   }

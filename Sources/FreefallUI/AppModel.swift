@@ -56,7 +56,7 @@ public final class AppModel {
   }
 
   public var requiredPermissions: [PermissionKind] {
-    dryRun ? [.screenRecording] : PermissionKind.allCases
+    dryRun ? [.screenRecording] : PermissionKind.forTasks
   }
 
   public var missingPermissions: [PermissionKind] {
@@ -95,13 +95,12 @@ public final class AppModel {
     case .acting: return "Acting…"
     case .settling: return "Watching the screen…"
     case .paused(let scope):
-      let device =
-        switch scope {
-        case .pointer: "mouse"
-        case .keyboard: "keyboard"
-        case .all: "mouse and keyboard"
-        }
-      return "Paused: you used the \(device)"
+      switch scope {
+      case .pointer: return "Paused: you used the mouse"
+      case .keyboard: return "Paused: you used the keyboard"
+      case .all: return "Paused: you used the mouse and keyboard"
+      case .voice: return "Paused: you said no"
+      }
     case .finished(let message): return message ?? "Done"
     case .stopped: return "Stopped"
     case .failed(let message): return "Failed: \(message)"
@@ -219,11 +218,7 @@ public final class AppModel {
   }
 
   private func isGranted(_ kind: PermissionKind) -> Bool {
-    switch kind {
-    case .screenRecording: return permissions.screenRecording
-    case .accessibility: return permissions.accessibility
-    case .inputMonitoring: return permissions.inputMonitoring
-    }
+    permissions.isGranted(kind)
   }
 
   private func send(_ text: String, to runtime: ClientRuntime) {
@@ -256,6 +251,8 @@ public final class AppModel {
       }
     case .notice(let text):
       append(.warning, text)
+    case .confirm:
+      break
     }
   }
 

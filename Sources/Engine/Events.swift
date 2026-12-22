@@ -1,11 +1,13 @@
 import CommandLanguage
 import Foundation
 
-/// Which kind of physical input the user produced.
+/// How the user took over: physical input, or saying no out loud to a confirm countdown.
 public enum InputScope: String, Hashable, Sendable, Codable {
   case pointer
   case keyboard
   case all
+  /// The user said no (or wait) to a confirm countdown in a voice conversation.
+  case voice
 }
 
 public struct CommandResult: Hashable, Sendable, Codable {
