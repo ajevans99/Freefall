@@ -67,10 +67,19 @@ public final class AppModel {
   public private(set) var activeBackend: BackendDescriptor?
   public private(set) var isSessionActive = false
   public private(set) var stopShortcut: String?
+  /// The shortcut that shows the command bar, or `nil` if another app has it.
+  public internal(set) var commandBarShortcut: String?
   public private(set) var startError: String?
   public private(set) var latency = LatencyRecorder()
   public private(set) var latencyLogURL: URL?
   public let overlay = OverlayController()
+  /// The command bar's feed for the current session, in words. The full log stays in `log`.
+  public private(set) var activity: [ActivityItem] = []
+  /// The confirm countdown that is showing, if any.
+  public private(set) var pendingConfirm: PendingConfirm?
+  /// Whether the floating command bar is on screen.
+  public var isCommandBarShown = false
+  public let setup: SetupModel
 
   @ObservationIgnored @Dependency(\.permissions) private var permissionsClient
   @ObservationIgnored @Dependency(\.runtimeFactory) private var runtimeFactory
@@ -80,6 +89,7 @@ public final class AppModel {
   @ObservationIgnored @Dependency(\.date.now) private var now
   @ObservationIgnored @Dependency(\.date) private var date
   @ObservationIgnored @Dependency(\.voiceClient) private var voiceClient
+  @ObservationIgnored @Dependency(\.permissionGuide) private var permissionGuide
 
   @ObservationIgnored private var runtime: ClientRuntime?
   @ObservationIgnored private var lingerTask: Task<Void, Never>?
@@ -93,10 +103,15 @@ public final class AppModel {
   @ObservationIgnored private var voiceStartedAt: Date?
   /// Transcript phrase → the log entry showing it, so a growing phrase updates in place.
   @ObservationIgnored private var captions: [Int: Int] = [:]
+  /// Transcript phrase → the feed item showing it.
+  @ObservationIgnored private var captionItems: [Int: Int] = [:]
+  @ObservationIgnored private var nextActivityID = 1
 
   public init() {
     @Dependency(\.permissions) var client
-    permissions = client.current()
+    let current = client.current()
+    permissions = current
+    setup = SetupModel(permissions: current)
   }
 
   public var requiredPermissions: [PermissionKind] {
@@ -170,10 +185,40 @@ public final class AppModel {
 
   public func refreshPermissions() {
     permissions = permissionsClient.current()
+    setup.permissionsChanged(permissions)
   }
 
+  /// Asks macOS for a permission, then shows where to turn it on: its System Settings pane, with
+  /// Freefall's icon beside it to drag into the list. The first time, the microphone only needs
+  /// macOS's own prompt.
   public func grantButtonTapped(_ kind: PermissionKind) {
+    let prompts = kind == .microphone && permissions.canPromptForMicrophone
     permissionsClient.request(kind)
+    refreshPermissions()
+    guard !prompts, !isGranted(kind) else { return }
+    permissionGuide.open(kind)
+  }
+
+  public func relaunchButtonTapped() {
+    permissionGuide.relaunch()
+  }
+
+  // MARK: - Setup
+
+  /// First-run setup hasn't been finished, or a permission every task needs is missing.
+  public var needsSetup: Bool {
+    !settings.setupCompleted || !PermissionKind.forTasks.allSatisfy(isGranted)
+  }
+
+  public func setupWindowAppeared() {
+    refreshPermissions()
+    setup.start(firstRun: !settings.setupCompleted)
+  }
+
+  public func setupFinishedButtonTapped() {
+    settings.setupCompleted = true
+    settings.persist()
+    isCommandBarShown = true
   }
 
   public func runButtonTapped() async {
@@ -231,6 +276,9 @@ public final class AppModel {
     self.runtime = runtime
     isSessionActive = true
     status = .idle
+    activity = []
+    captionItems = [:]
+    pendingConfirm = nil
     latency.removeAll()
     latencyLogURL = nil
     return runtime
@@ -330,6 +378,7 @@ public final class AppModel {
     voice = .on(muted: false)
     voiceStartedAt = now
     append(.status, "Voice is on. Talk to Freefall.")
+    addActivity(.note("Voice is on. Talk to Freefall."))
     let loop = Task {
       for await event in conversation.events { handle(event) }
       forwarder.cancel()
@@ -379,11 +428,14 @@ public final class AppModel {
     case .phrase(let phrase):
       caption(phrase)
     case .heard(let intent):
-      switch intent {
-      case .stop: append(.status, "Heard “stop”: stopping")
-      case .affirm: append(.status, "Heard “yes”: going ahead now")
-      case .decline: append(.status, "Heard “no”: cancelled")
-      }
+      let text =
+        switch intent {
+        case .stop: "Heard “stop”: stopping"
+        case .affirm: "Heard “yes”: going ahead now"
+        case .decline: "Heard “no”: cancelled"
+        }
+      append(.status, text)
+      addActivity(.note(text))
     case .muted(let muted):
       voice = .on(muted: muted)
     case .usage(let seconds):
@@ -392,13 +444,16 @@ public final class AppModel {
       latency.record(record)
     case .problem(let message):
       append(.warning, "GPT-Live: \(message)")
+      addActivity(.warning("GPT-Live: \(message)"))
     case .ended(let ending):
       voiceSeconds = ending.summary.usageSeconds ?? voiceSeconds
       latency.record(
         VoiceSessionRecord(
           startedAt: voiceStartedAt ?? now, endedAt: now, usageSeconds: ending.summary.usageSeconds,
           confirmed: ending.summary.confirmed, reason: Self.reason(ending.reason)))
-      append(.status, Self.describe(ending, idleMinutes: settings.voice.idleMinutes))
+      let text = Self.describe(ending, idleMinutes: settings.voice.idleMinutes)
+      append(.status, text)
+      addActivity(.note(text))
     }
   }
 
@@ -410,6 +465,12 @@ public final class AppModel {
       log[index].text = text
     } else {
       captions[phrase.id] = append(kind, text)
+    }
+    let item: ActivityItem.Kind = phrase.speaker == .user ? .heard(text) : .spoken(text)
+    if let id = captionItems[phrase.id], let index = activity.firstIndex(where: { $0.id == id }) {
+      activity[index].kind = item
+    } else {
+      captionItems[phrase.id] = addActivity(item)
     }
   }
 
@@ -428,6 +489,7 @@ public final class AppModel {
     voiceLoop = nil
     voiceStartedAt = nil
     captions = [:]
+    captionItems = [:]
     voice = .off
     voiceSharesScreen = false
     wantsVoice = false
@@ -475,6 +537,11 @@ public final class AppModel {
     log = []
   }
 
+  public func clearActivityButtonTapped() {
+    activity = []
+    captionItems = [:]
+  }
+
   func stopHotkeyPressed() async {
     await stopButtonTapped()
   }
@@ -489,6 +556,7 @@ public final class AppModel {
 
   private func send(_ text: String, to runtime: ClientRuntime) {
     append(.user, text)
+    addActivity(.request(text))
     runtime.send(text)
     voiceInbox?.yield(.typed(text))
     prompt = ""
@@ -509,6 +577,7 @@ public final class AppModel {
     saveLatencyLog()
     isSessionActive = false
     activeBackend = nil
+    pendingConfirm = nil
   }
 
   private func handle(_ event: ClientRuntime.Event, runtime: ClientRuntime) {
@@ -524,8 +593,11 @@ public final class AppModel {
       }
     case .notice(let text):
       append(.warning, text)
-    case .confirm:
-      break
+      addActivity(.warning(text))
+    case .confirm(let confirm):
+      pendingConfirm = confirm.map {
+        PendingConfirm(label: $0.label, milliseconds: $0.milliseconds, armedAt: now)
+      }
     }
   }
 
@@ -534,10 +606,12 @@ public final class AppModel {
     switch event {
     case .command(let envelope):
       append(.command, envelope.command.line)
+      if let step = ActivityStep(envelope.command) { addStep(step) }
     case .cancelPending:
       append(.status, "Dropped the queued commands")
     case .captureZoom(let rect):
       append(.command, Command.zoom(rect).line)
+      if let step = ActivityStep(.zoom(rect)) { addStep(step) }
     case .status(let new):
       statusChanged(to: new, runtime: runtime)
     case .parseError(let error):
@@ -595,15 +669,19 @@ public final class AppModel {
     switch new {
     case .finished(let message):
       append(.status, message.map { "Done: \($0)" } ?? "Done")
+      addActivity(.result(.done(message)))
       if !keepsRuntime { scheduleShutdown(of: runtime, after: overlay.model.isEmpty ? .zero : .seconds(4)) }
     case .stopped:
       append(.status, "Stopped")
+      addActivity(.result(.stopped))
       if !keepsRuntime { scheduleShutdown(of: runtime, after: .zero) }
     case .failed(let message):
       append(.error, message)
+      addActivity(.result(.failed(message)))
       if !keepsRuntime { scheduleShutdown(of: runtime, after: .zero) }
     case .paused:
       append(.status, statusText)
+      addActivity(.note(statusText))
     case .idle, .waitingForScreen, .thinking, .acting, .settling:
       break
     }
@@ -631,6 +709,26 @@ public final class AppModel {
     nextLogID += 1
     if log.count > 400 { log.removeFirst(log.count - 400) }
     return id
+  }
+
+  @discardableResult
+  private func addActivity(_ kind: ActivityItem.Kind) -> Int {
+    let id = nextActivityID
+    activity.append(ActivityItem(id: id, kind: kind))
+    nextActivityID += 1
+    if activity.count > 200 { activity.removeFirst(activity.count - 200) }
+    return id
+  }
+
+  /// The same step again right after itself becomes one line with a count.
+  private func addStep(_ step: ActivityStep) {
+    if let last = activity.indices.last, case .step(let previous, let count) = activity[last].kind,
+      previous == step
+    {
+      activity[last].kind = .step(step, count: count + 1)
+    } else {
+      addActivity(.step(step, count: 1))
+    }
   }
 
   private static func milliseconds(_ seconds: TimeInterval) -> String {

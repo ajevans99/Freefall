@@ -26,6 +26,7 @@ public final class SettingsModel {
   public private(set) var keychainProblem: String?
   public var voice: VoiceSettings
   public private(set) var voiceCheck = ConnectionStatus.idle
+  public var setupCompleted: Bool
   /// The OpenAI key while another provider is selected above (then `apiKey` belongs to that one).
   private var otherOpenAIKey = ""
 
@@ -50,6 +51,7 @@ public final class SettingsModel {
     imageDetail = settings.imageDetail
     consentedHosts = settings.consentedHosts
     voice = settings.voice
+    setupCompleted = settings.setupCompleted
     keyOwner = settings.preset
   }
 
@@ -64,7 +66,7 @@ public final class SettingsModel {
     AppSettings(
       backend: backend, preset: preset, baseURL: baseURL, model: model,
       reasoningEffort: reasoningEffort, imageDetail: imageDetail, consentedHosts: consentedHosts,
-      voice: voice)
+      voice: voice, setupCompleted: setupCompleted)
   }
 
   /// GPT-Live always uses the OpenAI provider's key, whichever provider does the tasks.

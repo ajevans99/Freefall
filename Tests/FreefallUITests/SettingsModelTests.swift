@@ -336,7 +336,7 @@ struct SettingsModelTests {
     #expect(keychain.values["openAI"] == "sk-typed")
   }
 
-  @Test func settingsSavedBeforeVoiceExistedStillLoad() throws {
+  @Test func settingsSavedBeforeVoiceAndSetupExistedStillLoad() throws {
     let saved = """
       {"backend":"openAICompatible","preset":"openRouter","baseURL":"https://openrouter.ai/api/v1",\
       "model":"openai/gpt-6-luna","consentedHosts":["openrouter.ai"]}
@@ -345,6 +345,7 @@ struct SettingsModelTests {
     #expect(settings.preset == .openRouter)
     #expect(settings.consentedHosts == ["openrouter.ai"])
     expectNoDifference(settings.voice, VoiceSettings())
+    #expect(!settings.setupCompleted)
 
     let odd = #"{"voice":"  ","idleMinutes":500,"speechEagerness":"frantic","consent":"everything"}"#
     let voice = try JSONDecoder().decode(VoiceSettings.self, from: Data(odd.utf8))

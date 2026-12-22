@@ -15,12 +15,19 @@ public struct Permissions: Hashable, Sendable {
   public var inputMonitoring: Bool
   /// Hear the user in a voice conversation.
   public var microphone: Bool
+  /// macOS hasn't asked about the microphone yet, so asking shows its prompt. After a "no" the only
+  /// way back is System Settings.
+  public var canPromptForMicrophone: Bool
 
-  public init(screenRecording: Bool, accessibility: Bool, inputMonitoring: Bool, microphone: Bool = false) {
+  public init(
+    screenRecording: Bool, accessibility: Bool, inputMonitoring: Bool, microphone: Bool = false,
+    canPromptForMicrophone: Bool = false
+  ) {
     self.screenRecording = screenRecording
     self.accessibility = accessibility
     self.inputMonitoring = inputMonitoring
     self.microphone = microphone
+    self.canPromptForMicrophone = canPromptForMicrophone
   }
 
   public var allGranted: Bool { screenRecording && accessibility && inputMonitoring }
@@ -66,6 +73,12 @@ public enum PermissionKind: String, Hashable, Sendable, CaseIterable, Identifiab
     }
   }
 
+  /// The System Settings list takes an app dragged into it. The microphone list has no add button;
+  /// apps get there only by asking.
+  public var acceptsDraggedApp: Bool {
+    self != .microphone
+  }
+
   var settingsAnchor: String {
     switch self {
     case .screenRecording: return "Privacy_ScreenCapture"
@@ -99,11 +112,13 @@ extension PermissionsClient: DependencyKey {
   public static var liveValue: PermissionsClient {
     PermissionsClient(
       current: {
-        Permissions(
+        let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        return Permissions(
           screenRecording: CGPreflightScreenCaptureAccess(),
           accessibility: AXIsProcessTrusted(),
           inputMonitoring: CGPreflightListenEventAccess(),
-          microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+          microphone: microphone == .authorized,
+          canPromptForMicrophone: microphone == .notDetermined)
       },
       request: { kind in
         switch kind {

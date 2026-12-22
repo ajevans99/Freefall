@@ -11,6 +11,8 @@ public struct AppSettings: Hashable, Sendable, Codable {
   public var imageDetail: OpenAICompatibleConfiguration.ImageDetail?
   public var consentedHosts: Set<String>
   public var voice: VoiceSettings
+  /// The user went through first-run setup (or chose to skip the rest of it).
+  public var setupCompleted: Bool
 
   public init(
     backend: BackendKind = .demo,
@@ -20,7 +22,8 @@ public struct AppSettings: Hashable, Sendable, Codable {
     reasoningEffort: ReasoningEffort? = nil,
     imageDetail: OpenAICompatibleConfiguration.ImageDetail? = nil,
     consentedHosts: Set<String> = [],
-    voice: VoiceSettings = VoiceSettings()
+    voice: VoiceSettings = VoiceSettings(),
+    setupCompleted: Bool = false
   ) {
     self.backend = backend
     self.preset = preset
@@ -30,9 +33,10 @@ public struct AppSettings: Hashable, Sendable, Codable {
     self.imageDetail = imageDetail
     self.consentedHosts = consentedHosts
     self.voice = voice
+    self.setupCompleted = setupCompleted
   }
 
-  /// `voice` arrived in a later version, so settings saved before it still load.
+  /// `voice` and `setupCompleted` arrived in later versions, so settings saved before them still load.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     backend = try container.decode(BackendKind.self, forKey: .backend)
@@ -44,6 +48,7 @@ public struct AppSettings: Hashable, Sendable, Codable {
       OpenAICompatibleConfiguration.ImageDetail.self, forKey: .imageDetail)
     consentedHosts = try container.decode(Set<String>.self, forKey: .consentedHosts)
     voice = (try? container.decodeIfPresent(VoiceSettings.self, forKey: .voice)) ?? VoiceSettings()
+    setupCompleted = (try? container.decodeIfPresent(Bool.self, forKey: .setupCompleted)) ?? false
   }
 }
 

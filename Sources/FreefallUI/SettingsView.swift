@@ -1,104 +1,191 @@
 import Backends
+import Client
 import SwiftUI
 import Voice
 
 public struct SettingsView: View {
-  @Bindable var settings: SettingsModel
+  @Bindable var model: AppModel
+  @Environment(\.openWindow) private var openWindow
 
-  public init(settings: SettingsModel) {
-    self.settings = settings
+  private var settings: SettingsModel { model.settings }
+
+  public init(model: AppModel) {
+    self.model = model
   }
 
   public var body: some View {
-    Form {
-      Section("Model provider") {
-        Picker("Provider", selection: $settings.preset) {
-          ForEach(ProviderPreset.allCases) { preset in
-            Text(preset.title).tag(preset)
-          }
-        }
-        .onChange(of: settings.preset) { settings.presetChanged() }
-        Text(settings.preset.detail)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        TextField("Base URL", text: $settings.baseURL, prompt: Text("https://example.com/v1"))
-          .autocorrectionDisabled()
-        TextField("Model", text: $settings.model, prompt: Text(settings.preset.modelHint))
-          .autocorrectionDisabled()
-        SecureField(
-          "API key", text: $settings.apiKey,
-          prompt: Text(settings.needsAPIKey ? "Required" : "Optional")
-        )
-        .onSubmit { settings.persist() }
-        Text("Kept in your Keychain. Freefall never writes it to a file or a log.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        if let problem = settings.keychainProblem {
-          Label(problem, systemImage: "exclamationmark.triangle.fill")
-            .font(.caption)
-            .foregroundStyle(.orange)
+    @Bindable var settings = model.settings
+    TabView {
+      Tab("Model", systemImage: "cpu") {
+        form {
+          modelSection($settings)
+          advancedSection($settings)
+          connectionSection
         }
       }
-
-      Section("Advanced") {
-        Picker("Reasoning effort", selection: $settings.reasoningEffort) {
-          Text("Model default").tag(ReasoningEffort?.none)
-          ForEach(ReasoningEffort.allCases) { effort in
-            Text(effort.rawValue.capitalized).tag(ReasoningEffort?.some(effort))
-          }
-        }
-        Picker("Image detail", selection: $settings.imageDetail) {
-          Text("Server default").tag(OpenAICompatibleConfiguration.ImageDetail?.none)
-          ForEach(OpenAICompatibleConfiguration.ImageDetail.allCases, id: \.self) { detail in
-            Text(detail.rawValue.capitalized).tag(OpenAICompatibleConfiguration.ImageDetail?.some(detail))
-          }
-        }
-        Text("Lower reasoning effort and image detail answer faster. Leave reasoning effort on the default unless the model supports it.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+      Tab("Voice", systemImage: "waveform") {
+        form { voiceSection }
       }
-
-      Section("Connection") {
-        HStack {
-          Button("Test connection") { Task { await settings.testConnectionButtonTapped() } }
-            .disabled(settings.connection == .testing)
-          if settings.connection == .testing {
-            ProgressView().controlSize(.small)
-          }
-        }
-        connectionStatus
-        if let message = settings.validationMessage {
-          Label(message, systemImage: "info.circle")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
+      Tab("Permissions", systemImage: "lock.shield") {
+        form { permissionsSection }
       }
-
-      voiceSection
-
-      Section("Privacy") {
-        if settings.consentedHosts.isEmpty {
-          Text("Freefall asks before it first sends screenshots to a server that is not on this Mac.")
-        } else {
-          Text("Screenshots may be sent to: \(settings.consentedHosts.sorted().joined(separator: ", "))")
-          Button("Ask again before sending screenshots") { settings.forgetConsentsButtonTapped() }
-        }
-        if settings.voice.consent != nil {
-          Button("Ask again before starting voice") { settings.forgetVoiceConsentButtonTapped() }
-        }
+      Tab("Privacy", systemImage: "hand.raised") {
+        form { privacySection }
       }
-      .font(.callout)
     }
-    .formStyle(.grouped)
-    .frame(width: 520)
-    .fixedSize(horizontal: false, vertical: true)
+    .frame(width: 560)
     .task { await settings.task() }
     .onChange(of: settings.configuration) { settings.configurationChanged() }
     .onDisappear { settings.persist() }
   }
 
+  private func form<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    Form(content: content)
+      .formStyle(.grouped)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func modelSection(_ settings: Bindable<SettingsModel>) -> some View {
+    Section("Model provider") {
+      Picker("Provider", selection: settings.preset) {
+        ForEach(ProviderPreset.allCases) { preset in
+          Text(preset.title).tag(preset)
+        }
+      }
+      .onChange(of: self.settings.preset) { self.settings.presetChanged() }
+      Text(self.settings.preset.detail)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      TextField("Base URL", text: settings.baseURL, prompt: Text("https://example.com/v1"))
+        .autocorrectionDisabled()
+      TextField("Model", text: settings.model, prompt: Text(self.settings.preset.modelHint))
+        .autocorrectionDisabled()
+      SecureField(
+        "API key", text: settings.apiKey,
+        prompt: Text(self.settings.needsAPIKey ? "Required" : "Optional")
+      )
+      .onSubmit { self.settings.persist() }
+      Text("Kept in your Keychain. Freefall never writes it to a file or a log.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      if let problem = self.settings.keychainProblem {
+        Label(problem, systemImage: "exclamationmark.triangle.fill")
+          .font(.caption)
+          .foregroundStyle(.orange)
+      }
+    }
+  }
+
+  private func advancedSection(_ settings: Bindable<SettingsModel>) -> some View {
+    Section("Advanced") {
+      Picker("Reasoning effort", selection: settings.reasoningEffort) {
+        Text("Model default").tag(ReasoningEffort?.none)
+        ForEach(ReasoningEffort.allCases) { effort in
+          Text(effort.rawValue.capitalized).tag(ReasoningEffort?.some(effort))
+        }
+      }
+      Picker("Image detail", selection: settings.imageDetail) {
+        Text("Server default").tag(OpenAICompatibleConfiguration.ImageDetail?.none)
+        ForEach(OpenAICompatibleConfiguration.ImageDetail.allCases, id: \.self) { detail in
+          Text(detail.rawValue.capitalized).tag(OpenAICompatibleConfiguration.ImageDetail?.some(detail))
+        }
+      }
+      Text("Lower reasoning effort and image detail answer faster. Leave reasoning effort on the default unless the model supports it.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  private var connectionSection: some View {
+    Section("Connection") {
+      HStack {
+        Button("Test connection") { Task { await settings.testConnectionButtonTapped() } }
+          .disabled(settings.connection == .testing)
+        if settings.connection == .testing {
+          ProgressView().controlSize(.small)
+        }
+      }
+      status(settings.connection)
+      if let message = settings.validationMessage {
+        Label(message, systemImage: "info.circle")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private var permissionsSection: some View {
+    Group {
+      Section {
+        ForEach(PermissionKind.allCases) { kind in
+          HStack(spacing: 12) {
+            Image(systemName: kind.symbol)
+              .foregroundStyle(.tint)
+              .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(kind.title)
+              Text(kind.reason)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if model.permissions.isGranted(kind) {
+              Label("Allowed", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .font(.callout)
+            } else {
+              Button("Grant…") { model.grantButtonTapped(kind) }
+            }
+          }
+        }
+      } footer: {
+        Text("The microphone is only needed to talk to Freefall.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      Section("Drag into System Settings") {
+        Text("If Freefall isn't in a list, drag it in, then turn its switch on.")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+        AppBundleTile()
+        HStack {
+          Button("Run Setup Again") { openWindow(id: "setup") }
+          Spacer()
+          Button("Relaunch Freefall") { model.relaunchButtonTapped() }
+            .disabled(!AppRelauncher.canRelaunch)
+            .help("Screen Recording takes effect after Freefall restarts")
+        }
+      }
+    }
+    .task {
+      // Settings can stay open while permissions change in System Settings.
+      while !Task.isCancelled {
+        model.refreshPermissions()
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
+  }
+
+  private var privacySection: some View {
+    Section("Privacy") {
+      if settings.consentedHosts.isEmpty {
+        Text("Freefall asks before it first sends screenshots to a server that is not on this Mac.")
+      } else {
+        Text("Screenshots may be sent to: \(settings.consentedHosts.sorted().joined(separator: ", "))")
+        Button("Ask again before sending screenshots") { settings.forgetConsentsButtonTapped() }
+      }
+      if settings.voice.consent != nil {
+        Button("Ask again before starting voice") { settings.forgetVoiceConsentButtonTapped() }
+      } else {
+        Text("Freefall asks before your first voice conversation.")
+      }
+    }
+    .font(.callout)
+  }
+
   private var voiceSection: some View {
-    Section("Voice (GPT-Live)") {
+    @Bindable var settings = model.settings
+    return Section("Voice (GPT-Live)") {
       Text(
         "Press Talk to speak to Freefall. OpenAI's GPT-Live holds the conversation and hands the work to Freefall, which uses the provider above. About $0.05 a minute of conversation, $0.07 with screen video."
       )
@@ -138,11 +225,6 @@ public struct SettingsView: View {
       }
       status(settings.voiceCheck)
     }
-  }
-
-  @ViewBuilder
-  private var connectionStatus: some View {
-    status(settings.connection)
   }
 
   @ViewBuilder
