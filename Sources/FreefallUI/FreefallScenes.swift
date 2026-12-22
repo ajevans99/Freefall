@@ -43,8 +43,13 @@ struct MenuBarContent: View {
   var body: some View {
     Text(model.statusText)
     Divider()
-    Button("Show Command Bar") { commandBar.show() }
-      .keyboardShortcut(.space, modifiers: [.control, .option])
+    if model.isCommandBarShown {
+      Button("Hide Command Bar") { model.isCommandBarShown = false }
+        .keyboardShortcut(.space, modifiers: [.control, .option])
+    } else {
+      Button("Show Command Bar") { commandBar.show() }
+        .keyboardShortcut(.space, modifiers: [.control, .option])
+    }
     if model.isVoiceOn {
       Button("End Voice") { Task { await model.endVoiceButtonTapped() } }
     } else {

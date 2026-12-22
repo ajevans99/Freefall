@@ -20,6 +20,7 @@ struct CommandBarView: View {
   let onSizeChange: (CGSize) -> Void
 
   @FocusState private var promptFocused: Bool
+  @State private var isHovering = false
 
   var body: some View {
     VStack(spacing: 10) {
@@ -28,16 +29,45 @@ struct CommandBarView: View {
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
       capsule
+        .overlay(alignment: .topLeading) {
+          if showsHideButton {
+            hideButton
+              .offset(x: -8, y: -8)
+              .transition(.opacity)
+          }
+        }
     }
     .frame(width: 640)
     .padding(14)
     .fixedSize()
     .animation(.smooth(duration: 0.25), value: showsFeed)
+    .animation(.easeOut(duration: 0.15), value: showsHideButton)
+    .onHover { isHovering = $0 }
     .onGeometryChange(for: CGSize.self) { $0.size } action: { onSizeChange($0) }
     .onChange(of: focusRequests, initial: true) { promptFocused = true }
-    .onExitCommand {
-      if !model.isTaskRunning { model.isCommandBarShown = false }
+    .onExitCommand { hide() }
+  }
+
+  /// While a task runs the panel lets clicks through, so there is nothing to show.
+  private var showsHideButton: Bool {
+    isHovering && !model.isTaskRunning
+  }
+
+  private func hide() {
+    if !model.isTaskRunning { model.isCommandBarShown = false }
+  }
+
+  private var hideButton: some View {
+    Button(action: hide) {
+      Image(systemName: "xmark")
+        .font(.system(size: 9, weight: .bold))
+        .frame(width: 14, height: 14)
     }
+    .buttonStyle(.glass)
+    .buttonBorderShape(.circle)
+    .controlSize(.small)
+    .accessibilityLabel("Hide Command Bar")
+    .help("Hide (Esc). \(model.commandBarShortcut ?? "The menu bar icon") shows it again.")
   }
 
   private var showsFeed: Bool {

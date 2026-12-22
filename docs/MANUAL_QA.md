@@ -27,7 +27,8 @@ Tip: macOS ties permissions to the app's code signature. With the default ad-hoc
 
 ## Command bar
 
-- [ ] **⌃⌥Space** shows the bar over any app, including a full-screen one, with the cursor in the field, and hides it again. A Dock click and the menu bar's **Show Command Bar** show it too. Esc hides it when nothing is running.
+- [ ] **⌃⌥Space** shows the bar over any app, including a full-screen one, with the cursor in the field, and hides it again. A Dock click and the menu bar's **Show Command Bar** show it too; while it is showing, that item reads **Hide Command Bar** and hides it. Esc hides it when nothing is running.
+- [ ] Hovering the bar shows a small ✕ at the capsule's top-left corner; clicking it hides the bar. The ✕ does not appear while a task runs.
 - [ ] Typing in the bar doesn't take the menu bar away from the app you were in (Freefall is not activated).
 - [ ] Drag the bar somewhere else; it reopens there after hiding, and after a relaunch. Unplugging that display puts it back above the Dock.
 - [ ] Return runs the task. As soon as it starts, keystrokes go to the app underneath, not the bar, and clicks on the bar pass through to whatever is below (try a task that clicks where the bar sits).
