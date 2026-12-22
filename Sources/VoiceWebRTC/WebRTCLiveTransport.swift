@@ -12,7 +12,8 @@ import Voice
 /// HTTP offer (see `LiveWebRTCSignaling`); `session.started` then arrives on the data channel.
 public final class WebRTCLiveTransport: LiveTransport, @unchecked Sendable {
   public struct Options: Hashable, Sendable {
-    /// Capture the microphone and play replies. Off only in tests, which must not touch audio devices.
+    /// Capture the microphone and play replies. Off only in tests, which must not touch audio devices;
+    /// the offer then still receives audio, which GPT-Live requires.
     public var usesAudio: Bool
     /// Negotiate a send-only H.264 video track for the screen. It has to be in the first offer.
     public var sharesScreen: Bool
@@ -171,6 +172,12 @@ public final class WebRTCLiveTransport: LiveTransport, @unchecked Sendable {
       let track = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "freefall-microphone")
       peer.add(track, streamIds: ["freefall"])
       microphone = track
+    } else {
+      // GPT-Live refuses an offer without audio. Receive its replies; with no audio devices they
+      // aren't played, and the transcripts still arrive on the event channel.
+      let initial = LKRTCRtpTransceiverInit()
+      initial.direction = .recvOnly
+      _ = peer.addTransceiver(of: .audio, init: initial)
     }
 
     var video: Video?

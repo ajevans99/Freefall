@@ -39,6 +39,9 @@ struct WebRTCLiveTransportTests {
     let offer = try #require(received.offer)
     #expect(offer.contains("m=application"))
     #expect(!offer.contains("m=video"))
+    // GPT-Live refuses an offer without audio, even when this Mac sends none.
+    #expect(offer.contains("m=audio"))
+    #expect(offer.contains("a=recvonly"))
     #expect(await !transport.canShareScreen)
   }
 
