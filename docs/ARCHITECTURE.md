@@ -40,10 +40,30 @@ flowchart LR
 | `Client` | Capture, input execution, overlay, input monitor, command runner and `ClientRuntime`, which wires them to an engine. | yes |
 | `Voice` | GPT-Live: the event protocol, `LiveSession`, the WebSocket transport, WebRTC signaling, and `VoiceConversation`, which bridges GPT-Live's client delegation to Freefall's runtime. Depends on `Engine` for its event types only. | no |
 | `VoiceWebRTC` | `WebRTCLiveTransport`: microphone, speaker and optional screen video over WebRTC, using LiveKit's prebuilt `LiveKitWebRTC.framework` (pinned exact). | microphone |
-| `FreefallUI` | `AppModel`, `SettingsModel`, Keychain, the settings and latency views, and the SwiftUI views. It reaches voice through `VoiceClient`, so it doesn't link WebRTC. | no |
-| `Freefall` | The executable: `@main`, which plugs `WebRTCLiveTransport` into `VoiceClient`. `scripts/bundle.sh` embeds and signs the framework. | |
+| `FreefallUI` | `AppModel`, `SettingsModel`, `SetupModel`, Keychain, the command bar and its panel, setup, details, settings and the permission helper. It reaches voice through `VoiceClient`, so it doesn't link WebRTC. | no |
+| `Freefall` | The executable: `@main` and the app delegate, which plugs `WebRTCLiveTransport` into `VoiceClient` and starts the command bar. `scripts/bundle.sh` embeds and signs the framework and the icon. | |
 
 The engine is a library, not a process, but it only exchanges plain `Codable` values (`ClientEvent` in, `EngineEvent` out, frames as raw BGRA bytes), so it can move into a helper process later without changing its callers.
+
+## The app
+
+```mermaid
+flowchart LR
+  Bar["CommandBarController<br/>non-activating NSPanel"] --> View["CommandBarView<br/>capsule + ActivityFeedView"]
+  View --> Model["AppModel"]
+  Setup["Set Up Freefall<br/>SetupView · SetupModel"] --> Model
+  Details["Details window<br/>preview · log · latency"] --> Model
+  Model -- "grantButtonTapped" --> Guide["PermissionGuideClient"]
+  Guide --> Settings["System Settings pane"]
+  Guide --> Helper["PermissionHelperController<br/>panel with the drag tile"]
+  Model --> Runtime["ClientRuntime"]
+```
+
+- **Command bar.** `CommandBarController` owns a borderless, non-activating `NSPanel` that floats on every Space. Typing in it doesn't activate Freefall, so the app you were using stays in front. The panel is anchored by the middle of its bottom edge; the feed grows upward, and the spot is remembered after you drag it. The controller watches `AppModel.isCommandBarShown` and `isTaskRunning` (`Observations`). ⌃⌥Space (a second `GlobalHotkey`) and a Dock click show it.
+- **Out of the model's way.** Freefall's windows are excluded from capture, so the model can't see the bar. While a task runs, the panel ignores the mouse, so synthetic clicks land on the app underneath. It also gives up key status, so typing goes to that app. Moving the mouse pauses the task, and the bar then takes clicks again.
+- **Feed.** `AppModel.activity` is the bar's feed for the current session: what you asked, `ActivityStep` (a command in words, with repeats counted), captions, notes, warnings and an `ActivityResult`. `log` keeps the raw lines for **Details**. The screenshot and voice consents are cards in the feed rather than dialogs, and so is the `confirm` countdown (`PendingConfirm`). The countdown card has no buttons, because moving the mouse to one would count as taking over; Tab, Esc and the spoken answers apply.
+- **Setup.** `SetupModel` steps through `SetupStep`, passing over permissions that are already granted. A step moves on by itself a second after the 1 s permission poll reports it granted. `AppSettings.setupCompleted` records that setup was finished; setup opens at launch until then, or when a task permission is turned off.
+- **Granting a permission.** `grantButtonTapped` asks macOS first: the system prompt, which also adds Freefall to the list the first time. If that didn't grant it, `PermissionGuideClient` opens the privacy pane and shows the helper panel. The helper holds `AppBundleTile`, which drags `Bundle.main.bundleURL` with the pasteboard types Finder uses for a file drag (`AppBundleDragItem`; approach from PermissionFlow, MIT). System Settings' lists accept such a drop. The helper finds the System Settings window through `CGWindowListCopyWindowInfo` bounds, which need no permission, and places itself beside it with `HelperPanelPlacement`. It closes once the permission is granted or System Settings quits. The microphone list doesn't take drops, so the microphone uses macOS's prompt, or the pane after a "no".
 
 ## The loop
 
@@ -124,11 +144,11 @@ sequenceDiagram
 
 Talking over GPT-Live (barge-in) only interrupts its speech; GPT-Live handles that itself. It is not a physical takeover, and a running task carries on unless the user says stop or asks for something else. Touching the mouse or keyboard still pauses the task as always, and GPT-Live is told.
 
-**Lifecycle.** **Talk** checks the key, asks for the microphone, shows the voice consent dialog (and the screenshot consent for a cloud task provider), then starts or reuses the runtime and keeps it alive while voice is on. Voice ends on **End voice**, **End session**, when GPT-Live closes the session (its time limit, a content stop, a lost connection), or after `idleMinutes` (default 2) with no speech, no task and no countdown.
+**Lifecycle.** The microphone button checks the key, asks for the microphone, shows the voice consent card (and the screenshot consent for a cloud task provider), then starts or reuses the runtime and keeps it alive while voice is on. Voice ends on **End** (the waveform button), **End session**, when GPT-Live closes the session (its time limit, a content stop, a lost connection), or after `idleMinutes` (default 2) with no speech, no task and no countdown.
 
 **Transports.** The app uses WebRTC: `POST /v1/live/sessions` with the SDP offer starts the session, the microphone and GPT-Live's voice are audio tracks, and events go over the `oai-events` data channel. WebRTC's audio engine runs with Apple's voice processing on, so GPT-Live doesn't hear itself through the speakers. Screen video, when enabled, is a send-only H.264 track that must be in the first offer; frames are capped at 2 per second. GPT-Live refuses an offer without an audio section, so even without a microphone the transport offers receive-only audio. The WebSocket transport carries the same events plus base64 PCM; the tests, the opt-in live tests and the Settings check use it.
 
-**Privacy.** Voice is the one feature that sends audio off the Mac. The consent dialog lists what goes to OpenAI: microphone audio, typed prompts, progress summaries, and screen video if that setting is on. Agreeing to audio only does not cover screen sharing. Voice uses the OpenAI provider's Keychain item. While voice is on the window shows a banner with the billed seconds, and the menu bar shows a waveform.
+**Privacy.** Voice is the one feature that sends audio off the Mac. The consent card lists what goes to OpenAI: microphone audio, typed prompts, progress summaries, and screen video if that setting is on. Agreeing to audio only does not cover screen sharing. Voice uses the OpenAI provider's Keychain item. While voice is on, the command bar says what is being sent, with the billed seconds, and the menu bar shows a waveform.
 
 ## Latency
 
@@ -144,16 +164,16 @@ Talking over GPT-Live (barge-in) only interrupts its speech; GPT-Live handles th
 | Voice: speech end → handed over | The user stopped speaking until GPT-Live delegated, on GPT-Live's own timeline. |
 | Voice: handed over → first command / result back | The delegation arrived until the engine's first command, and until the result was sent back to GPT-Live. |
 
-The window shows these live, plus the seconds GPT-Live billed. When a session ends, the raw measurements are saved as JSON lines to `~/Library/Logs/Freefall/Latency/` (a `session` line naming the backend, then one `turn`, `command`, `delegation` or `voice_session` line each, dates as seconds since 1970), so providers and models can be compared with `jq`.
+**Details** shows these live, plus the seconds GPT-Live billed. When a session ends, the raw measurements are saved as JSON lines to `~/Library/Logs/Freefall/Latency/` (a `session` line naming the backend, then one `turn`, `command`, `delegation` or `voice_session` line each, dates as seconds since 1970), so providers and models can be compared with `jq`.
 
 ## Staying in control
 
 - **Physical input wins.** `InputMonitor` runs a listen-only event tap on its own thread. Freefall's own events carry a marker (`SystemInputExecutor.marker`) and are ignored; a real click, key press, scroll or more than a few points of pointer travel is an intervention. `InterventionClassifier` holds these rules and is pure, so it is unit tested.
 - **On intervention** the runtime tells the engine (`userIntervened`, which pauses the task) and, in the same breath, drops everything on the `CommandRunner` and releases held keys and buttons. The local flush never waits for the engine.
 - **Confirm countdown.** `confirm "label" MS : ACTION` shows a countdown on the overlay. While it is showing, a short-lived consuming tap swallows Tab (run now) and Esc (cancel). Without the Accessibility permission that tap cannot be created, so Tab simply counts as an intervention and cancels the action: it fails safe.
-- **Global stop.** Control-Option-Escape is registered with Carbon's hot key API (no permission needed) and works from any app.
+- **Global stop.** Control-Option-Escape is registered with Carbon's hot key API (`GlobalHotkey`, no permission needed) and works from any app. Each hot key's handler checks the pressed key's ID, so the stop and command bar shortcuts never trigger each other.
 - **Dry run.** `DryRunExecutor` posts nothing and shows on the overlay what it would have done. It needs only Screen Recording.
-- **Visible cloud use.** When the selected backend is not on this Mac, the window shows a banner, and the menu bar icon changes while a session runs. Before the first screenshot goes to a new host, a dialog asks for permission.
+- **Visible cloud use.** When the selected backend is not on this Mac, the model chip shows an orange cloud, the feed says where screenshots go while a session runs, and the menu bar icon changes. Before the first screenshot goes to a new host, a card in the command bar asks for permission.
 
 ## Permissions
 
@@ -162,9 +182,9 @@ The window shows these live, plus the seconds GPT-Live billed. When a session en
 | Screen Recording | ScreenCaptureKit |
 | Accessibility | Post `CGEvent`s; install the confirm key gate |
 | Input Monitoring | Listen-only event tap to notice the user taking over |
-| Microphone | Voice only. It joins the checklist when you first press **Talk**. |
+| Microphone | Voice only. It joins the checklist when you first press the microphone button, and setup offers it as a step you can skip. |
 
-Freefall is not sandboxed. Its own windows are excluded from capture, so the model never reads its own labels.
+Freefall is not sandboxed. Its own windows are excluded from capture, so the model never reads its own labels. macOS keys the permissions to the code signature, so sign builds with a stable identity. `INSTALL=1 scripts/bundle.sh` keeps one copy in `~/Applications`, so System Settings has a single Freefall to list.
 
 ## Testing without permissions
 
@@ -174,7 +194,7 @@ Everything that decides behavior is pure or injectable, and most of it is covere
 - `Engine`: the whole loop against a scripted backend and a `TestClock`; latency summaries and the JSONL export.
 - `Backends`: the OpenAI-compatible adapter against a `URLProtocol` stub (headers, body, SSE split at every size, error mapping, dropped connections, cancellation) and against a real loopback HTTP server, to prove text arrives while the server is still talking.
 - `Client`: `ScreenGeometry`, `InputPlanner`, `InterventionClassifier`, `OverlayModel`, `CommandRunner`, and `ClientRuntime` end to end with a synthetic screen, a recording executor and a fake monitor.
-- `FreefallUI`: `AppModel` and `SettingsModel` with a fake runtime factory, an in-memory Keychain, and fake connection tester and latency log. The system Keychain gets one real round trip test (skipped when `CI` is set). The voice lifecycle (consent, permissions, delegation to a real runtime, captions, typed prompts, muting, the quiet-minutes timer, the latency log) runs against a fake GPT-Live.
+- `FreefallUI`: `AppModel` and `SettingsModel` with a fake runtime factory, an in-memory Keychain, and fake connection tester and latency log. The system Keychain gets one real round trip test (skipped when `CI` is set). The voice lifecycle (consent, permissions, delegation to a real runtime, captions, typed prompts, muting, the quiet-minutes timer, the latency log) runs against a fake GPT-Live. The command bar's feed and confirm card, setup's progression, guided granting, the helper's placement and the drag pasteboard are tested too.
 - `Voice`: the event protocol, the WebSocket transport against a loopback server, signaling against a `URLProtocol` stub, and `VoiceConversation` against a fake transport and a `TestClock` (delegation, spoken stop/yes/no, progress, results, interruptions, idle).
 - `VoiceWebRTC`: real WebRTC between two peer connections on this Mac, with an in-process stand-in for OpenAI that answers the offer. It checks the event channel, H.264 screen video actually decoding on the other side, and refused keys. No audio devices are touched.
 
