@@ -98,6 +98,34 @@ import Testing
     #expect(summary.cachedInputFraction == 0.75)
   }
 
+  @Test func failedAndCancelledCallsAreCountedButNotTimed() throws {
+    var recorder = LatencyRecorder()
+    recorder.record(
+      .turnLatency(
+        TurnLatency(
+          turn: TurnID(1), frame: nil, frameCapturedAt: nil, requestSentAt: Self.at(0),
+          firstChunkAt: Self.at(0.5), finishedAt: Self.at(1))))
+    recorder.record(
+      .turnLatency(
+        TurnLatency(
+          turn: TurnID(2), frame: nil, frameCapturedAt: nil, requestSentAt: Self.at(2),
+          firstChunkAt: nil, finishedAt: Self.at(21), outcome: .failed("timed out"))))
+    recorder.record(
+      .turnLatency(
+        TurnLatency(
+          turn: TurnID(3), frame: nil, frameCapturedAt: nil, requestSentAt: Self.at(30),
+          firstChunkAt: Self.at(31), finishedAt: Self.at(32), outcome: .cancelled(.newMessage))))
+
+    let summary = recorder.summary
+    #expect(summary.turns == 1)
+    #expect(summary.failedTurns == 1)
+    #expect(summary.cancelledTurns == 1)
+    #expect(try #require(summary.replyDuration).max == 1)
+
+    let lines = try recorder.jsonLines().split(separator: "\n")
+    #expect(lines[2].contains(#""outcome":{"kind":"failed","message":"timed out"}"#))
+  }
+
   @Test func anEmptyRecorderSummarizesToNothing() {
     let summary = LatencyRecorder().summary
     #expect(summary.turns == 0)
@@ -136,5 +164,33 @@ import Testing
     #expect(abs((command["readyAt"] as? Double ?? 0) - 1_000.5) < 1e-5)
     let turn = try #require(lines[2]["turn"] as? [String: Any])
     #expect(abs((turn["firstChunkAt"] as? Double ?? 0) - 1_000.4) < 1e-5)
+  }
+
+  @Test func voiceRequestsAreSummarizedWithoutTheOnesThatWereIgnored() throws {
+    var recorder = LatencyRecorder()
+    recorder.record(
+      VoiceLatency(
+        delegation: "del_1", speechEndToDelegationMilliseconds: 400, delegatedAt: Self.at(0),
+        handedOffAt: Self.at(0.1), firstCommandAt: Self.at(1.5), resultSentAt: Self.at(6), outcome: .finished))
+    recorder.record(
+      VoiceLatency(
+        delegation: "del_2", speechEndToDelegationMilliseconds: 300, delegatedAt: Self.at(10), outcome: .ignored))
+    recorder.record(
+      VoiceSessionRecord(
+        startedAt: Self.at(-5), endedAt: Self.at(20), usageSeconds: 25, confirmed: true, reason: "close_requested"))
+
+    let summary = recorder.summary
+    #expect(summary.delegations == 1)
+    #expect(summary.speechEndToDelegation?.p50 == 0.4)
+    #expect(summary.delegationToFirstCommand?.p50 == 1.5)
+    #expect(summary.delegationToResult?.p50 == 6)
+    #expect(summary.voiceSeconds == 25)
+
+    let lines = try recorder.jsonLines().split(separator: "\n").map { line in
+      try! JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
+    }
+    #expect(lines.map { $0["type"] as? String } == ["session", "delegation", "delegation", "voice_session"])
+    let session = try #require(lines[3]["voice_session"] as? [String: Any])
+    #expect(session["usageSeconds"] as? Int == 25)
   }
 }

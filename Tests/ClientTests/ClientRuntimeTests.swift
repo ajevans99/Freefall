@@ -70,6 +70,7 @@ import Testing
     expectNoDifference(rig.collector.outcomes, [1: .cancelled, 2: .cancelled])
     #expect(rig.executor.started.isEmpty)
     #expect(rig.executor.releaseCount >= 1)
+    #expect(rig.collector.events.contains { if case .intervention(.pointer) = $0 { true } else { false } })
 
     // Nothing resumes by itself, however long we wait.
     await rig.advance(.seconds(30))
@@ -143,6 +144,24 @@ import Testing
     await rig.advance(.seconds(10))
     await pause()
     #expect(rig.executor.started.isEmpty)
+  }
+
+  @Test func aSpokenNoDeclinesAConfirmAndSaysSoInThePause() async throws {
+    let rig = RuntimeRig(script: [ScriptedTurn("confirm \"Post it\" 5000 : key enter\n")])
+    try await rig.start()
+    rig.runtime.send("post the photo")
+    await rig.waitUntil(rig.monitor.armedChanges == [true], "the countdown to start")
+
+    #expect(await rig.runtime.declineConfirm())
+    await rig.waitUntil(rig.collector.statuses.contains(.paused(.voice)), "the task to pause")
+    await rig.waitUntil(rig.monitor.armedChanges == [true, false], "the countdown to end")
+    let confirms = rig.collector.events.compactMap { event -> Command.Confirm?? in
+      if case .confirm(let confirm) = event { return confirm } else { return nil }
+    }
+    expectNoDifference(
+      confirms, [Command.Confirm(label: "Post it", milliseconds: 5_000, action: .key(KeyChord(parsing: "enter")!)), nil])
+    #expect(rig.executor.started.isEmpty)
+    #expect(await rig.runtime.declineConfirm() == false)
   }
 
   @Test func anyOtherTakeoverDuringACountdownAlsoCancelsIt() async throws {

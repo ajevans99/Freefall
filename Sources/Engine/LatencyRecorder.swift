@@ -25,9 +25,92 @@ public struct LatencyDistribution: Hashable, Sendable, Codable {
   }
 }
 
+/// One spoken request handled through GPT-Live, from the user's speech to the spoken result.
+public struct VoiceLatency: Hashable, Sendable, Codable {
+  public enum Outcome: String, Hashable, Sendable, Codable {
+    case finished
+    /// Freefall ended with a question for the user.
+    case question
+    case failed
+    case stopped
+    /// Another request replaced it before it finished.
+    case replaced
+    /// No new speech to act on (for example a "yes" Freefall had already used for a confirm).
+    case ignored
+  }
+
+  public var delegation: String
+  /// The user stopped speaking → GPT-Live delegated, in milliseconds on GPT-Live's own timeline.
+  public var speechEndToDelegationMilliseconds: Int?
+  /// The delegation event arrived on this Mac.
+  public var delegatedAt: Date
+  /// The transcript was handed to the engine as a request.
+  public var handedOffAt: Date?
+  public var firstCommandAt: Date?
+  /// The result was sent to GPT-Live to say.
+  public var resultSentAt: Date?
+  /// GPT-Live accepted the result into the conversation.
+  public var resultAcknowledgedAt: Date?
+  public var outcome: Outcome?
+
+  public init(
+    delegation: String,
+    speechEndToDelegationMilliseconds: Int? = nil,
+    delegatedAt: Date,
+    handedOffAt: Date? = nil,
+    firstCommandAt: Date? = nil,
+    resultSentAt: Date? = nil,
+    resultAcknowledgedAt: Date? = nil,
+    outcome: Outcome? = nil
+  ) {
+    self.delegation = delegation
+    self.speechEndToDelegationMilliseconds = speechEndToDelegationMilliseconds
+    self.delegatedAt = delegatedAt
+    self.handedOffAt = handedOffAt
+    self.firstCommandAt = firstCommandAt
+    self.resultSentAt = resultSentAt
+    self.resultAcknowledgedAt = resultAcknowledgedAt
+    self.outcome = outcome
+  }
+
+  /// Seconds from GPT-Live delegating to Freefall's first command.
+  public var delegationToFirstCommand: TimeInterval? {
+    firstCommandAt.map { $0.timeIntervalSince(delegatedAt) }
+  }
+
+  /// Seconds from GPT-Live delegating to the result going back to it.
+  public var delegationToResult: TimeInterval? {
+    resultSentAt.map { $0.timeIntervalSince(delegatedAt) }
+  }
+}
+
+/// A whole GPT-Live conversation: how long it was billed for and how it ended.
+public struct VoiceSessionRecord: Hashable, Sendable, Codable {
+  public var startedAt: Date
+  public var endedAt: Date
+  /// Billable seconds as OpenAI reported them.
+  public var usageSeconds: Int?
+  /// `session.closed` arrived, so `usageSeconds` is final.
+  public var confirmed: Bool
+  public var reason: String
+
+  public init(startedAt: Date, endedAt: Date, usageSeconds: Int?, confirmed: Bool, reason: String) {
+    self.startedAt = startedAt
+    self.endedAt = endedAt
+    self.usageSeconds = usageSeconds
+    self.confirmed = confirmed
+    self.reason = reason
+  }
+}
+
 /// The numbers that decide how fast Freefall feels.
 public struct LatencySummary: Hashable, Sendable {
+  /// Model calls that finished. The distributions below cover only these.
   public var turns: Int
+  /// Model calls that ended in a backend error.
+  public var failedTurns: Int = 0
+  /// Model calls abandoned because the user took over, sent a new message or stopped.
+  public var cancelledTurns: Int = 0
   public var commands: Int
   /// Screenshot captured → the first command it led to was parsed. The headline number: how long
   /// the user waits before anything starts to happen.
@@ -44,6 +127,16 @@ public struct LatencySummary: Hashable, Sendable {
   public var replyDuration: LatencyDistribution?
   /// Share of prompt tokens served from the provider's cache, when the provider reports it.
   public var cachedInputFraction: Double?
+  /// Spoken requests GPT-Live handed to Freefall.
+  public var delegations: Int = 0
+  /// User stopped speaking → GPT-Live delegated (GPT-Live's timeline).
+  public var speechEndToDelegation: LatencyDistribution?
+  /// GPT-Live delegated → Freefall's first command.
+  public var delegationToFirstCommand: LatencyDistribution?
+  /// GPT-Live delegated → the result went back to GPT-Live to say.
+  public var delegationToResult: LatencyDistribution?
+  /// Billable GPT-Live seconds across the voice conversations in this log.
+  public var voiceSeconds: Int?
 }
 
 /// Collects latency events for a session and summarizes or exports them.
@@ -51,6 +144,8 @@ public struct LatencyRecorder: Sendable {
   public enum Record: Hashable, Sendable {
     case turn(TurnLatency)
     case command(CommandLatency)
+    case voice(VoiceLatency)
+    case voiceSession(VoiceSessionRecord)
   }
 
   public static let capacity = 2_000
@@ -75,6 +170,15 @@ public struct LatencyRecorder: Sendable {
     }
   }
 
+  /// Records a finished spoken request.
+  public mutating func record(_ voice: VoiceLatency) {
+    append(.voice(voice))
+  }
+
+  public mutating func record(_ session: VoiceSessionRecord) {
+    append(.voiceSession(session))
+  }
+
   public mutating func removeAll() {
     records.removeAll()
   }
@@ -94,9 +198,20 @@ public struct LatencyRecorder: Sendable {
     records.compactMap { if case .command(let command) = $0 { return command } else { return nil } }
   }
 
+  public var voice: [VoiceLatency] {
+    records.compactMap { if case .voice(let voice) = $0 { return voice } else { return nil } }
+  }
+
+  public var voiceSessions: [VoiceSessionRecord] {
+    records.compactMap { if case .voiceSession(let session) = $0 { return session } else { return nil } }
+  }
+
   public var summary: LatencySummary {
-    let turns = turns
+    let allTurns = turns
+    let turns = allTurns.filter(\.outcome.isFinished)
     let commands = commands
+    let voice = voice.filter { $0.outcome != .ignored }
+    let voiceSessions = voiceSessions
 
     var firstReadyPerTurn: [TurnID: TimeInterval] = [:]
     for command in commands {
@@ -116,6 +231,8 @@ public struct LatencyRecorder: Sendable {
 
     return LatencySummary(
       turns: turns.count,
+      failedTurns: allTurns.count { if case .failed = $0.outcome { true } else { false } },
+      cancelledTurns: allTurns.count { if case .cancelled = $0.outcome { true } else { false } },
       commands: commands.count,
       captureToFirstCommand: LatencyDistribution(samples: Array(firstReadyPerTurn.values)),
       captureToReady: LatencyDistribution(samples: commands.compactMap(\.captureToReady)),
@@ -130,12 +247,18 @@ public struct LatencyRecorder: Sendable {
         }),
       replyDuration: LatencyDistribution(
         samples: turns.map { $0.finishedAt.timeIntervalSince($0.requestSentAt) }),
-      cachedInputFraction: input > 0 ? Double(cached) / Double(input) : nil
+      cachedInputFraction: input > 0 ? Double(cached) / Double(input) : nil,
+      delegations: voice.count,
+      speechEndToDelegation: LatencyDistribution(
+        samples: voice.compactMap { $0.speechEndToDelegationMilliseconds.map { Double($0) / 1000 } }),
+      delegationToFirstCommand: LatencyDistribution(samples: voice.compactMap(\.delegationToFirstCommand)),
+      delegationToResult: LatencyDistribution(samples: voice.compactMap(\.delegationToResult)),
+      voiceSeconds: voiceSessions.isEmpty ? nil : voiceSessions.compactMap(\.usageSeconds).reduce(0, +)
     )
   }
 
-  /// One JSON object per line: a `session` header naming the backend, then every `turn` and
-  /// `command` measurement in arrival order, with dates as seconds since 1970.
+  /// One JSON object per line: a `session` header naming the backend, then every `turn`, `command`,
+  /// `delegation` and `voice_session` record in arrival order, with dates as seconds since 1970.
   public func jsonLines() throws -> String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -151,6 +274,8 @@ public struct LatencyRecorder: Sendable {
       switch record {
       case .turn(let turn): try append(TurnLine(turn: turn))
       case .command(let command): try append(CommandLine(command: command))
+      case .voice(let voice): try append(DelegationLine(delegation: voice))
+      case .voiceSession(let session): try append(VoiceSessionLine(voiceSession: session))
       }
     }
     return lines.joined(separator: "\n") + "\n"
@@ -177,5 +302,20 @@ public struct LatencyRecorder: Sendable {
   private struct CommandLine: Encodable {
     var type = "command"
     var command: CommandLatency
+  }
+
+  private struct DelegationLine: Encodable {
+    var type = "delegation"
+    var delegation: VoiceLatency
+  }
+
+  private struct VoiceSessionLine: Encodable {
+    var type = "voice_session"
+    var voiceSession: VoiceSessionRecord
+
+    enum CodingKeys: String, CodingKey {
+      case type
+      case voiceSession = "voice_session"
+    }
   }
 }

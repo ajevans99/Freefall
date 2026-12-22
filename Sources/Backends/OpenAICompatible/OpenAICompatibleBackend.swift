@@ -1,5 +1,8 @@
 import Engine
 import Foundation
+import os
+
+private let log = FreefallLog.logger(.backend)
 
 /// Streams command-language text from any server that speaks OpenAI's Chat Completions API.
 ///
@@ -32,6 +35,10 @@ public struct OpenAICompatibleBackend: ModelBackend {
 
   public var descriptor: BackendDescriptor {
     configuration.descriptor
+  }
+
+  public func encodedImage(for frame: Frame) -> Data? {
+    frames.jpeg(for: frame, quality: configuration.jpegQuality)
   }
 
   public func respond(to request: ModelRequest) -> AsyncThrowingStream<ModelChunk, any Error> {
@@ -92,8 +99,14 @@ public struct OpenAICompatibleBackend: ModelBackend {
       throw OpenAIBackendError.invalidResponse(provider: configuration.name)
     }
     guard (200..<300).contains(http.statusCode) else {
+      log.error(
+        "\(request.turn, privacy: .public) HTTP \(http.statusCode, privacy: .public) from \(configuration.host ?? "?", privacy: .public)"
+      )
       throw await httpError(http, bytes)
     }
+    log.debug(
+      "\(request.turn, privacy: .public) streaming from \(configuration.host ?? "?", privacy: .public) (\(configuration.model, privacy: .public))"
+    )
 
     let parser = ChatCompletionStreamParser(provider: configuration.name)
     let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""

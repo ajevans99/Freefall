@@ -28,6 +28,10 @@ public actor ClientRuntime {
     case commandResult(CommandResult)
     /// Something the user should know that is not part of the engine's story, such as a failed zoom.
     case notice(String)
+    /// A confirm countdown started, or ended (`nil`) because it ran out, was answered or was cancelled.
+    case confirm(Command.Confirm?)
+    /// The user took over (or said "no" to a confirm), so the task paused.
+    case intervention(InputScope)
   }
 
   /// Builds the monitor and starts it. Throws if input monitoring is not allowed.
@@ -111,6 +115,22 @@ public actor ClientRuntime {
     engine.send(.utterance(utterance))
   }
 
+  /// Runs the action behind the confirm countdown now, as Tab does.
+  public func proceedConfirm() async {
+    await runner?.proceedConfirm()
+  }
+
+  /// Cancels the confirm countdown and pauses the task, as Esc does, for a "no" said out loud.
+  /// Returns `false` if no countdown was running, because it had already run out.
+  @discardableResult
+  public func declineConfirm() async -> Bool {
+    let armed = await runner?.isConfirmArmed ?? false
+    engine.send(.userIntervened(.voice, at: now))
+    sink.yield(.intervention(.voice))
+    await runner?.cancelAll()
+    return armed
+  }
+
   /// Emergency stop: ends the task and cancels whatever is queued or in progress, right now.
   public func stop() async {
     engine.send(.stop)
@@ -150,8 +170,9 @@ public actor ClientRuntime {
           engine.send(.commandFinished(result))
           sink.yield(.commandResult(result))
         },
-        onConfirmChange: { armed in
-          monitor?.setConfirmArmed(armed)
+        onConfirmChange: { confirm in
+          monitor?.setConfirmArmed(confirm != nil)
+          sink.yield(.confirm(confirm))
         })
     }
   }
@@ -187,7 +208,7 @@ public actor ClientRuntime {
         monitor?.setActive(false)
       }
 
-    case .parseError, .backendActive, .turnLatency, .commandLatency, .finished:
+    case .parseError, .backendActive, .turnLatency, .commandLatency, .finished, .trace:
       break
     }
   }
@@ -199,11 +220,13 @@ public actor ClientRuntime {
     case .intervention(let scope):
       // Tell the engine first so it pauses, then drop everything locally without waiting for it.
       engine.send(.userIntervened(scope, at: now))
+      sink.yield(.intervention(scope))
       await runner?.cancelAll()
     case .proceedConfirm:
       await runner?.proceedConfirm()
     case .declineConfirm:
       engine.send(.userIntervened(.keyboard, at: now))
+      sink.yield(.intervention(.keyboard))
       await runner?.cancelAll()
     }
   }

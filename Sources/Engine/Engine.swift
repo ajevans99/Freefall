@@ -1,6 +1,9 @@
 import CommandLanguage
 import Dependencies
 import Foundation
+import os
+
+private let log = FreefallLog.logger(.engine)
 
 /// The brain of a Freefall session: turns user requests and screenshots into model calls, parses the
 /// streamed reply into commands, and hands each command to the client the moment its line is complete.
@@ -50,6 +53,10 @@ public actor Engine {
 
   private struct Settle {
     var id: Int
+    var turn: TurnID
+    var startedAt: Date
+    /// Frames that differed from the one before while waiting.
+    var changes = 0
     var quietElapsed = false
     var quietSequence = 0
     var zoomsWaiting: Int
@@ -109,7 +116,7 @@ public actor Engine {
     for await input in stream {
       handle(input)
     }
-    cancelActiveTurn()
+    cancelActiveTurn(.shutdown)
     sink.finish()
   }
 
@@ -128,7 +135,7 @@ public actor Engine {
       completeSettleIfReady()
     case .settleMax(let settleID):
       guard settle?.id == settleID else { return }
-      finishSettle()
+      finishSettle(.maxWait)
     }
   }
 
@@ -141,7 +148,7 @@ public actor Engine {
       let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !text.isEmpty else { return }
       if turn != nil {
-        cancelActiveTurn()
+        cancelActiveTurn(.newMessage)
         emit(.cancelPending)
         pendingNotes.append(
           "The user sent a new message, so your previous commands were discarded.")
@@ -154,21 +161,21 @@ public actor Engine {
 
     case .userIntervened(let scope, _):
       guard turn != nil else { return }
-      cancelActiveTurn()
+      cancelActiveTurn(.userIntervened(scope))
       emit(.cancelPending)
-      let device =
+      let what =
         switch scope {
-        case .pointer: "mouse"
-        case .keyboard: "keyboard"
-        case .all: "mouse and keyboard"
+        case .pointer: "The user took over the mouse while you were working"
+        case .keyboard: "The user took over the keyboard while you were working"
+        case .all: "The user took over the mouse and keyboard while you were working"
+        case .voice: "The user said no to the action you were about to take"
         }
       pendingNotes.append(
-        "The user took over the \(device) while you were working, so your remaining commands were discarded. Do not continue until they tell you to."
-      )
+        "\(what), so your remaining commands were discarded. Do not continue until they tell you to.")
       setStatus(.paused(scope))
 
     case .stop:
-      cancelActiveTurn()
+      cancelActiveTurn(.stopped)
       awaitingScreen = false
       deferredUserText = nil
       stepsInTask = 0
@@ -189,6 +196,7 @@ public actor Engine {
         deferredUserText = nil
         beginTurn(userText: text)
       } else if settle != nil, changed {
+        settle!.changes += 1
         restartQuietTimer()
       }
     case .zoom:
@@ -233,27 +241,46 @@ public actor Engine {
 
     case .finished:
       process(turn!.parser.finish())
-      guard let finished = turn else { return }
+      guard turn != nil else { return }
       appendAssistantIfNeeded()
-      turn?.replyFinished = true
-      emit(
-        .turnLatency(
-          TurnLatency(
-            turn: finished.id,
-            frame: finished.basisFrame,
-            frameCapturedAt: finished.basisCapturedAt,
-            requestSentAt: finished.requestSentAt,
-            firstChunkAt: finished.firstChunkAt,
-            finishedAt: now,
-            usage: finished.usage
-          )))
+      reportTurnEnd(.finished)
       checkTurnProgress()
 
     case .failed(let message):
       let hadCommands = !(turn?.inFlight.isEmpty ?? true)
-      cancelActiveTurn()
+      reportTurnEnd(.failed(message))
+      cancelActiveTurn(.stopped)
       if hadCommands { emit(.cancelPending) }
       setStatus(.failed(message))
+    }
+  }
+
+  /// Marks the model call over and reports how long it took and how it ended. Once per turn.
+  private func reportTurnEnd(_ outcome: TurnOutcome) {
+    guard let active = turn, !active.replyFinished else { return }
+    turn!.replyFinished = true
+    let latency = TurnLatency(
+      turn: active.id,
+      frame: active.basisFrame,
+      frameCapturedAt: active.basisCapturedAt,
+      requestSentAt: active.requestSentAt,
+      firstChunkAt: active.firstChunkAt,
+      finishedAt: now,
+      usage: active.usage,
+      outcome: outcome
+    )
+    emit(.turnLatency(latency))
+    let firstText = latency.firstChunkAt.map { Int($0.timeIntervalSince(latency.requestSentAt) * 1000) }
+    let total = Int(latency.finishedAt.timeIntervalSince(latency.requestSentAt) * 1000)
+    switch outcome {
+    case .finished:
+      log.info(
+        "\(active.id, privacy: .public) reply finished: first text \(firstText ?? -1, privacy: .public) ms, total \(total, privacy: .public) ms, \(active.forwardedCommands, privacy: .public) commands, tokens in \(active.usage?.inputTokens ?? -1, privacy: .public) cached \(active.usage?.cachedInputTokens ?? -1, privacy: .public) out \(active.usage?.outputTokens ?? -1, privacy: .public)"
+      )
+    case .failed(let message):
+      log.error("\(active.id, privacy: .public) failed after \(total, privacy: .public) ms: \(message, privacy: .public)")
+    case .cancelled(let reason):
+      log.notice("\(active.id, privacy: .public) cancelled after \(total, privacy: .public) ms: \(String(describing: reason), privacy: .public)")
     }
   }
 
@@ -281,8 +308,13 @@ public actor Engine {
       sessionID = uuid()
       selector.reset()
       selector.observe(screen)
+      emit(.trace(.conversationStarted(sessionID: sessionID, pictureSize: screen.size)))
     }
 
+    let turnID = TurnID(nextTurn)
+    nextTurn += 1
+
+    let changedCells = selector.changedCellsSinceSent(screen)
     let update: ScreenUpdate
     if selector.differsFromSent(screen) {
       update = .frame(screen)
@@ -290,14 +322,19 @@ public actor Engine {
     } else {
       update = .unchanged
     }
+    emit(
+      .trace(
+        .screenChosen(
+          turn: turnID, frame: screen.id, capturedAt: screen.capturedAt,
+          sent: { if case .frame = update { true } else { false } }(), changedCells: changedCells)))
 
     let notes = pendingNotes
     pendingNotes = []
     transcript!.appendUserTurn(userText: userText, notes: notes, screen: update, zooms: zooms)
-    transcript!.compactIfNeeded()
-
-    let turnID = TurnID(nextTurn)
-    nextTurn += 1
+    let compacted = transcript!.compactIfNeeded()
+    log.info(
+      "\(turnID, privacy: .public) request: \(userText == nil ? "continuing" : "new request", privacy: .public), \(screen.id, privacy: .public) \({ if case .frame = update { "sent" } else { "unchanged" } }(), privacy: .public) (\(changedCells ?? -1, privacy: .public) cells changed), \(notes.count, privacy: .public) notes, \(zooms.count, privacy: .public) zooms\(compacted ? ", compacted" : "", privacy: .public)"
+    )
     let request = ModelRequest(
       sessionID: sessionID,
       turn: turnID,
@@ -346,6 +383,7 @@ public actor Engine {
           forward(command)
         }
       case .error(let error):
+        log.notice("\(self.turn!.id, privacy: .public) could not parse a line: \(error.message, privacy: .public)")
         turn!.sawParseError = true
         pendingNotes.append("Could not run `\(error.line)`: \(error.message)")
         emit(.parseError(error))
@@ -406,12 +444,17 @@ public actor Engine {
 
   /// Ends the current turn without finishing the task: stops the model stream and timers and
   /// records whatever the model had written so far.
-  private func cancelActiveTurn() {
+  private func cancelActiveTurn(_ reason: TurnCancellation) {
     guard let active = turn else { return }
     active.backendTask?.cancel()
+    reportTurnEnd(.cancelled(reason))
     appendAssistantIfNeeded()
-    settle?.quietTask?.cancel()
-    settle?.maxTask?.cancel()
+    if let current = settle {
+      current.quietTask?.cancel()
+      current.maxTask?.cancel()
+      emit(
+        .trace(.settleEnded(turn: current.turn, reason: .cancelled, screenChanges: current.changes, at: now)))
+    }
     settle = nil
     turn = nil
   }
@@ -424,7 +467,8 @@ public actor Engine {
     nextSettle += 1
     let zooms = active.pendingZooms
     turn?.pendingZooms = []
-    settle = Settle(id: settleID, zoomsWaiting: zooms.count)
+    settle = Settle(id: settleID, turn: active.id, startedAt: now, zoomsWaiting: zooms.count)
+    emit(.trace(.settleStarted(turn: active.id, zooms: zooms.count, at: now)))
     for rect in zooms { emit(.captureZoom(rect)) }
     setStatus(.settling(active.id))
 
@@ -457,13 +501,22 @@ public actor Engine {
 
   private func completeSettleIfReady() {
     guard let current = settle, current.quietElapsed, current.zoomsWaiting == 0 else { return }
-    finishSettle()
+    finishSettle(.quiet)
   }
 
-  private func finishSettle() {
+  private func finishSettle(_ reason: SettleEnd) {
     guard let current = settle else { return }
     current.quietTask?.cancel()
     current.maxTask?.cancel()
+    emit(.trace(.settleEnded(turn: current.turn, reason: reason, screenChanges: current.changes, at: now)))
+    let waited = Int(now.timeIntervalSince(current.startedAt) * 1000)
+    if reason == .maxWait {
+      log.notice(
+        "\(current.turn, privacy: .public) screen did not settle: took the latest screenshot after \(waited, privacy: .public) ms (\(current.changes, privacy: .public) changes, \(current.zoomsWaiting, privacy: .public) zooms missing)"
+      )
+    } else {
+      log.debug("\(current.turn, privacy: .public) screen settled after \(waited, privacy: .public) ms (\(current.changes, privacy: .public) changes)")
+    }
     settle = nil
     turn = nil
     beginTurn(userText: nil, zooms: current.zoomFrames)
@@ -478,6 +531,7 @@ public actor Engine {
   private func setStatus(_ new: EngineStatus) {
     guard new != status else { return }
     status = new
+    log.debug("status \(String(describing: new), privacy: .public)")
     emit(.status(new))
   }
 }

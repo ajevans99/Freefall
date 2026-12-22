@@ -6,9 +6,12 @@ import CoreGraphics
 import CustomDump
 import Dependencies
 import DependenciesTestSupport
+import Diagnostics
 import Engine
 import Foundation
 import FreefallUI
+import Synchronization
+import Telemetry
 import Testing
 
 struct StartFailure: Error {}
@@ -40,9 +43,9 @@ struct HangingBackend: ModelBackend {
 }
 
 func fakeFactory(backend: any ModelBackend) -> RuntimeFactory {
-  RuntimeFactory { _ in
+  RuntimeFactory { setup in
     let engine = withDependencies {
-      $0.modelBackend = backend
+      $0.modelBackend = setup.recorder.map { RecordingBackend(wrapping: backend, recorder: $0) } ?? backend
     } operation: {
       Engine()
     }
@@ -63,6 +66,21 @@ func permissions(
       Permissions(screenRecording: screen, accessibility: accessibility, inputMonitoring: input)
     },
     request: { _ in })
+}
+
+/// A recordings folder that removes itself.
+final class TemporaryStore: Sendable {
+  let store = RecordingStore(
+    root: FileManager.default.temporaryDirectory.appending(
+      path: "FreefallRecordings-\(UUID().uuidString)", directoryHint: .isDirectory))
+
+  deinit {
+    try? FileManager.default.removeItem(at: store.root)
+  }
+}
+
+extension Collection {
+  var only: Element? { count == 1 ? first : nil }
 }
 
 @MainActor
@@ -131,6 +149,82 @@ struct AppModelTests {
     #expect(model.log.contains { $0.text == "move 5 5" })
   }
 
+  @Test(
+    .dependencies {
+      $0.runtimeFactory = fakeFactory(
+        backend: ScriptedBackend(turns: [ScriptedTurn("move 5 5\n"), ScriptedTurn("done \"Recorded\"\n")]))
+    })
+  func eachSessionIsRecordedAndListed() async throws {
+    let store = TemporaryStore()
+    try await withDependencies {
+      $0.recordingStore = store.store
+    } operation: {
+      let model = AppModel()
+      model.prompt = "record me"
+      await model.runButtonTapped()
+
+      #expect(model.recordings.liveFolder == nil)
+      let summary = try #require(model.recordings.summaries.only)
+      #expect(summary.info.title == "record me")
+      #expect(summary.info.outcome == .finished)
+      let recording = try SessionRecording.load(from: summary.url)
+      #expect(recording.turns.count == 2)
+      #expect(recording.turns.first?.commands.map(\.command.line) == ["move 5 5"])
+      #expect(recording.turns.first?.sentScreen != nil)
+      #expect(FileManager.default.fileExists(atPath: summary.url.appending(path: "frames/frame-1.jpg").path))
+    }
+  }
+
+  @Test(.dependencies { $0.runtimeFactory = fakeFactory(backend: ScriptedBackend(turns: [ScriptedTurn("done\n")])) })
+  func turningRecordingOffWritesNothing() async {
+    let store = TemporaryStore()
+    await withDependencies {
+      $0.recordingStore = store.store
+    } operation: {
+      let model = AppModel()
+      model.settings.diagnostics.recordsSessions = false
+      model.prompt = "go"
+      await model.runButtonTapped()
+      #expect(model.status == .finished(message: nil))
+      #expect(store.store.list().isEmpty)
+    }
+  }
+
+  @Test(.dependencies { $0.runtimeFactory = RuntimeFactory { _ in throw StartFailure() } })
+  func aSessionThatNeverStartedLeavesNoRecording() async {
+    let store = TemporaryStore()
+    await withDependencies {
+      $0.recordingStore = store.store
+    } operation: {
+      let model = AppModel()
+      model.prompt = "go"
+      await model.runButtonTapped()
+      #expect(model.startError != nil)
+      #expect(store.store.list().isEmpty)
+      #expect(model.recordings.liveFolder == nil)
+    }
+  }
+
+  @Test(.dependencies { $0.runtimeFactory = fakeFactory(backend: ScriptedBackend(turns: [ScriptedTurn("done\n")])) })
+  func tracingSendsTheSessionToTheCollectorInSettings() async {
+    let collectors = Mutex<[URL]>([])
+    await withDependencies {
+      $0.telemetry = TelemetryClient(
+        makePipeline: { url in
+          collectors.withLock { $0.append(url) }
+          return .discarding()
+        },
+        sendTestTrace: { _ in false })
+    } operation: {
+      let model = AppModel()
+      model.settings.diagnostics.tracingEnabled = true
+      model.settings.diagnostics.tracingEndpoint = "http://localhost:4318/"
+      model.prompt = "go"
+      await model.runButtonTapped()
+    }
+    #expect(collectors.withLock { $0 } == [URL(string: "http://localhost:4318/v1/traces")!])
+  }
+
   @Test(.dependencies { $0.runtimeFactory = RuntimeFactory { _ in throw StartFailure() } })
   func aFailedStartShowsTheErrorAndLeavesNoSession() async {
     let model = AppModel()
@@ -152,6 +246,57 @@ struct AppModelTests {
     await model.runButtonTapped()
     #expect(model.startError?.contains("Screen Recording") == true)
     #expect(!model.isSessionActive)
+  }
+
+  @Test func permissionsAreCheckedOnlyWhileSomethingWatchesThem() async {
+    let clock = TestClock<Duration>()
+    let checks = Mutex(0)
+    let granted = Mutex(false)
+    await withDependencies {
+      $0.continuousClock = clock
+      $0.permissions = PermissionsClient(
+        current: {
+          checks.withLock { $0 += 1 }
+          return Permissions(
+            screenRecording: granted.withLock { $0 }, accessibility: true, inputMonitoring: true)
+        },
+        request: { _ in })
+    } operation: {
+      let model = AppModel()
+      #expect(model.missingPermissions == [.screenRecording])
+      let before = checks.withLock { $0 }
+
+      let watcher = Task { await model.watchPermissions() }
+      await waitUntil(checks.withLock { $0 } == before + 1, "the first check")
+      granted.withLock { $0 = true }
+      await clock.advance(by: .seconds(1))
+      await waitUntil(model.missingPermissions.isEmpty, "the grant to be noticed")
+
+      watcher.cancel()
+      await watcher.value
+      let afterWatching = checks.withLock { $0 }
+      await clock.advance(by: .seconds(10))
+      #expect(checks.withLock { $0 } == afterWatching)
+    }
+  }
+
+  @Test func runningReChecksPermissionsFirst() async {
+    let granted = Mutex(false)
+    await withDependencies {
+      $0.permissions = PermissionsClient(
+        current: {
+          Permissions(screenRecording: granted.withLock { $0 }, accessibility: true, inputMonitoring: true)
+        },
+        request: { _ in })
+      $0.runtimeFactory = fakeFactory(backend: ScriptedBackend(turns: [ScriptedTurn("done\n")]))
+    } operation: {
+      let model = AppModel()
+      granted.withLock { $0 = true }
+      model.prompt = "go"
+      await model.runButtonTapped()
+      #expect(model.startError == nil)
+      expectNoDifference(model.status, .finished(message: nil))
+    }
   }
 
   @Test(.dependencies { $0.permissions = permissions(accessibility: false, input: false) })

@@ -171,6 +171,21 @@ import Testing
     #expect(modern["max_tokens"] == nil)
   }
 
+  @Test func openAIsOwnAPIGetsItsFieldsWhateverThePreset() throws {
+    let body = try Self.json(
+      ChatCompletionsBody(
+        request: Self.request(),
+        configuration: Self.configuration {
+          $0.baseURL = URL(string: "https://API.openai.com/v1")!
+          $0.tokenLimitField = .maxTokens
+          $0.sendsPromptCacheKey = false
+        }
+      ) { _ in nil })
+    #expect(body["max_completion_tokens"] as? Int == 300)
+    #expect(body["max_tokens"] == nil)
+    #expect(body["prompt_cache_key"] as? String == "00000000-0000-0000-0000-0000000000AB")
+  }
+
   @Test func optionalFieldsAreOnlySentWhenConfigured() throws {
     let plain = try Self.json(
       ChatCompletionsBody(request: Self.request(), configuration: Self.configuration { $0.includeUsage = false }) { _ in nil })
@@ -189,6 +204,16 @@ import Testing
     #expect((full["stream_options"] as? [String: Any])?["include_usage"] as? Bool == true)
     #expect(full["reasoning_effort"] as? String == "minimal")
     #expect(full["prompt_cache_key"] as? String == "00000000-0000-0000-0000-0000000000AB")
+  }
+
+  @Test func recordingsGetTheExactJPEGThatWasSent() throws {
+    let backend = OpenAICompatibleBackend(configuration: Self.configuration())
+    let frame = Frame.solid(id: FrameID(7), width: 64, height: 48, green: 90)
+    let urlRequest = try backend.urlRequest(for: Self.request(frames: [frame]))
+    let body = try #require(urlRequest.httpBody)
+    let sent = try #require(String(decoding: body, as: UTF8.self).firstMatch(of: /data:image\/jpeg;base64,([A-Za-z0-9+\/=]+)/))
+    let recorded = try #require(backend.encodedImage(for: frame))
+    #expect(Data(base64Encoded: String(sent.1)) == recorded)
   }
 
   @Test func theSameRequestEncodesToIdenticalBytes() throws {

@@ -2,6 +2,7 @@ import Backends
 import Dependencies
 import Foundation
 import Observation
+import Voice
 
 @MainActor
 @Observable
@@ -23,13 +24,23 @@ public final class SettingsModel {
   public private(set) var consentedHosts: Set<String>
   public private(set) var connection = ConnectionStatus.idle
   public private(set) var keychainProblem: String?
+  public var voice: VoiceSettings
+  public private(set) var voiceCheck = ConnectionStatus.idle
+  public var setupCompleted: Bool
+  public var diagnostics: DiagnosticsSettings
+  public private(set) var traceCheck = ConnectionStatus.idle
+  /// The OpenAI key while another provider is selected above (then `apiKey` belongs to that one).
+  private var otherOpenAIKey = ""
 
   @ObservationIgnored @Dependency(\.settingsClient) private var settingsClient
   @ObservationIgnored @Dependency(\.keychain) private var keychain
   @ObservationIgnored @Dependency(\.connectionTester) private var connectionTester
+  @ObservationIgnored @Dependency(\.voiceClient) private var voiceClient
+  @ObservationIgnored @Dependency(\.telemetry) private var telemetry
 
   @ObservationIgnored private var keyOwner: ProviderPreset
   @ObservationIgnored private var storedKey = ""
+  @ObservationIgnored private var storedOpenAIKey = ""
   @ObservationIgnored private var keyLoaded = false
 
   public init() {
@@ -42,6 +53,9 @@ public final class SettingsModel {
     reasoningEffort = settings.reasoningEffort
     imageDetail = settings.imageDetail
     consentedHosts = settings.consentedHosts
+    voice = settings.voice
+    setupCompleted = settings.setupCompleted
+    diagnostics = settings.diagnostics
     keyOwner = settings.preset
   }
 
@@ -49,12 +63,62 @@ public final class SettingsModel {
     guard !keyLoaded else { return }
     keyLoaded = true
     loadAPIKey()
+    loadOpenAIKey()
   }
 
   public var snapshot: AppSettings {
     AppSettings(
       backend: backend, preset: preset, baseURL: baseURL, model: model,
-      reasoningEffort: reasoningEffort, imageDetail: imageDetail, consentedHosts: consentedHosts)
+      reasoningEffort: reasoningEffort, imageDetail: imageDetail, consentedHosts: consentedHosts,
+      voice: voice, setupCompleted: setupCompleted, diagnostics: diagnostics)
+  }
+
+  /// GPT-Live always uses the OpenAI provider's key, whichever provider does the tasks.
+  public var voiceAPIKey: String {
+    get { keyOwner == .openAI ? apiKey : otherOpenAIKey }
+    set {
+      if keyOwner == .openAI { apiKey = newValue } else { otherOpenAIKey = newValue }
+      switch voiceCheck {
+      case .succeeded, .failed: voiceCheck = .idle
+      case .idle, .testing: break
+      }
+    }
+  }
+
+  /// Whether the OpenAI key is the one in the provider section, so the voice section needn't ask.
+  public var voiceSharesProviderKey: Bool { keyOwner == .openAI }
+
+  var trimmedVoiceAPIKey: String? {
+    let key = voiceAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    return key.isEmpty ? nil : key
+  }
+
+  public func recordVoiceConsent() {
+    voice.consent = voice.sharesScreen ? .audioAndScreen : .audio
+    persist()
+  }
+
+  public func forgetVoiceConsentButtonTapped() {
+    voice.consent = nil
+    persist()
+  }
+
+  public func testVoiceButtonTapped() async {
+    persist()
+    guard let key = trimmedVoiceAPIKey else {
+      voiceCheck = .failed("Add your OpenAI API key first.")
+      return
+    }
+    voiceCheck = .testing
+    do {
+      let seconds = try await voiceClient.check(key)
+      voiceCheck = .succeeded(
+        "GPT-Live answered in \(String(format: "%.1f s", seconds)). This key can use \(LiveSessionConfiguration.defaultModel).")
+    } catch is CancellationError {
+      voiceCheck = .idle
+    } catch {
+      voiceCheck = .failed(error.localizedDescription)
+    }
   }
 
   public var configuration: OpenAICompatibleConfiguration? {
@@ -97,13 +161,16 @@ public final class SettingsModel {
   }
 
   public func presetChanged() {
-    let saveProblem = saveAPIKey()
+    let providerKeyProblem = saveAPIKey()
+    let openAIKeyProblem = saveOpenAIKey()
+    let saveProblem = providerKeyProblem ?? openAIKeyProblem
     keyOwner = preset
     baseURL = preset.defaultBaseURL
     model = preset.defaultModel
     reasoningEffort = nil
     connection = .idle
     loadAPIKey()
+    loadOpenAIKey()
     if let saveProblem { keychainProblem = saveProblem }
     persist()
   }
@@ -111,11 +178,36 @@ public final class SettingsModel {
   public func persist() {
     settingsClient.save(snapshot)
     saveAPIKey()
+    saveOpenAIKey()
   }
 
   public func forgetConsentsButtonTapped() {
     consentedHosts = []
     persist()
+  }
+
+  /// Saves recording and tracing choices as they change; they apply from the next session.
+  public func diagnosticsChanged(endpointChanged: Bool) {
+    settingsClient.save(snapshot)
+    if endpointChanged { traceCheck = .idle }
+  }
+
+  public func sendTestTraceButtonTapped() async {
+    switch diagnostics.tracesURL {
+    case .failure(let problem):
+      traceCheck = .failed(problem.description)
+    case .success(let url):
+      traceCheck = .testing
+      let accepted = await telemetry.sendTestTrace(url)
+      guard diagnostics.tracesURL == .success(url) else {
+        traceCheck = .idle
+        return
+      }
+      traceCheck =
+        accepted
+        ? .succeeded("The collector accepted a span named “freefall.test”.")
+        : .failed("Nothing accepted traces at \(url.absoluteString). Is the collector running?")
+    }
   }
 
   public func configurationChanged() {
@@ -222,6 +314,37 @@ public final class SettingsModel {
       }
       storedKey = key
       keychainProblem = nil
+      return nil
+    } catch {
+      keychainProblem = error.localizedDescription
+      return error.localizedDescription
+    }
+  }
+
+  private func loadOpenAIKey() {
+    guard keyOwner != .openAI else { return }
+    do {
+      storedOpenAIKey = try keychain.read(ProviderPreset.openAI.rawValue) ?? ""
+      otherOpenAIKey = storedOpenAIKey
+    } catch {
+      storedOpenAIKey = ""
+      otherOpenAIKey = ""
+      keychainProblem = error.localizedDescription
+    }
+  }
+
+  @discardableResult
+  private func saveOpenAIKey() -> String? {
+    guard keyOwner != .openAI else { return nil }
+    let key = otherOpenAIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard key != storedOpenAIKey else { return nil }
+    do {
+      if key.isEmpty {
+        try keychain.delete(ProviderPreset.openAI.rawValue)
+      } else {
+        try keychain.write(ProviderPreset.openAI.rawValue, key)
+      }
+      storedOpenAIKey = key
       return nil
     } catch {
       keychainProblem = error.localizedDescription

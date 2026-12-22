@@ -103,14 +103,14 @@ struct ChatCompletionsBody: Encodable {
       }
       return Message(role: message.role.rawValue, content: .parts(parts))
     }
-    switch configuration.tokenLimitField {
+    switch configuration.effectiveTokenLimitField {
     case .maxTokens: maxTokens = request.options.maxOutputTokens
     case .maxCompletionTokens: maxCompletionTokens = request.options.maxOutputTokens
     }
     temperature = request.options.temperature
     streamOptions = configuration.includeUsage ? StreamOptions(includeUsage: true) : nil
     reasoningEffort = configuration.reasoningEffort
-    promptCacheKey = configuration.sendsPromptCacheKey ? request.sessionID.uuidString : nil
+    promptCacheKey = configuration.effectiveSendsPromptCacheKey ? request.sessionID.uuidString : nil
   }
 
   func encoded() throws -> Data {

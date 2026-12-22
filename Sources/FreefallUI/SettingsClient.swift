@@ -10,6 +10,10 @@ public struct AppSettings: Hashable, Sendable, Codable {
   public var reasoningEffort: ReasoningEffort?
   public var imageDetail: OpenAICompatibleConfiguration.ImageDetail?
   public var consentedHosts: Set<String>
+  public var voice: VoiceSettings
+  /// The user went through first-run setup (or chose to skip the rest of it).
+  public var setupCompleted: Bool
+  public var diagnostics: DiagnosticsSettings
 
   public init(
     backend: BackendKind = .demo,
@@ -18,7 +22,10 @@ public struct AppSettings: Hashable, Sendable, Codable {
     model: String? = nil,
     reasoningEffort: ReasoningEffort? = nil,
     imageDetail: OpenAICompatibleConfiguration.ImageDetail? = nil,
-    consentedHosts: Set<String> = []
+    consentedHosts: Set<String> = [],
+    voice: VoiceSettings = VoiceSettings(),
+    setupCompleted: Bool = false,
+    diagnostics: DiagnosticsSettings = DiagnosticsSettings()
   ) {
     self.backend = backend
     self.preset = preset
@@ -27,6 +34,31 @@ public struct AppSettings: Hashable, Sendable, Codable {
     self.reasoningEffort = reasoningEffort
     self.imageDetail = imageDetail
     self.consentedHosts = consentedHosts
+    self.voice = voice
+    self.setupCompleted = setupCompleted
+    self.diagnostics = diagnostics
+  }
+
+  /// `voice`, `setupCompleted` and `diagnostics` arrived in later versions, so settings saved before
+  /// them still load.
+  /// A model that was the preset's default when it was saved becomes today's default.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    backend = try container.decode(BackendKind.self, forKey: .backend)
+    preset = try container.decode(ProviderPreset.self, forKey: .preset)
+    baseURL = try container.decode(String.self, forKey: .baseURL)
+    let savedModel = try container.decode(String.self, forKey: .model)
+    let keptTheDefault =
+      baseURL == preset.defaultBaseURL && preset.formerDefaultModels.contains(savedModel)
+    model = keptTheDefault ? preset.defaultModel : savedModel
+    reasoningEffort = try container.decodeIfPresent(ReasoningEffort.self, forKey: .reasoningEffort)
+    imageDetail = try container.decodeIfPresent(
+      OpenAICompatibleConfiguration.ImageDetail.self, forKey: .imageDetail)
+    consentedHosts = try container.decode(Set<String>.self, forKey: .consentedHosts)
+    voice = (try? container.decodeIfPresent(VoiceSettings.self, forKey: .voice)) ?? VoiceSettings()
+    setupCompleted = (try? container.decodeIfPresent(Bool.self, forKey: .setupCompleted)) ?? false
+    diagnostics =
+      (try? container.decodeIfPresent(DiagnosticsSettings.self, forKey: .diagnostics)) ?? DiagnosticsSettings()
   }
 }
 

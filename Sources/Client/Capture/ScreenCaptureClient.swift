@@ -6,6 +6,9 @@ import Dependencies
 import Engine
 import Foundation
 import ScreenCaptureKit
+import os
+
+private let log = FreefallLog.logger(.capture)
 
 /// Captures the main display with ScreenCaptureKit, scaled to picture size, and hands out raw BGRA frames.
 ///
@@ -64,6 +67,7 @@ public final class ScreenCaptureClient: NSObject, ScreenCapturing, SCStreamOutpu
 
   public func prepare() async throws -> ScreenGeometry {
     guard CGPreflightScreenCaptureAccess() else {
+      log.error("Screen Recording is not allowed")
       _ = CGRequestScreenCaptureAccess()
       throw CaptureError.permissionDenied
     }
@@ -111,6 +115,9 @@ public final class ScreenCaptureClient: NSObject, ScreenCapturing, SCStreamOutpu
       state.continuation = continuation
     }
     try await stream.startCapture()
+    log.info(
+      "capturing display \(display.displayID, privacy: .public) at \(Int(geometry.picture.width), privacy: .public)×\(Int(geometry.picture.height), privacy: .public) (scale \(geometry.nativeScale, privacy: .public)), up to \(self.options.framesPerSecond, privacy: .public) fps, excluding \(ownApps.count, privacy: .public) Freefall app(s)"
+    )
     return frames
   }
 
@@ -136,6 +143,7 @@ public final class ScreenCaptureClient: NSObject, ScreenCapturing, SCStreamOutpu
       return (state.stream, state.continuation)
     }
     continuation?.finish()
+    if stream != nil { log.info("capture stopped") }
     try? await stream?.stopCapture()
   }
 
@@ -158,6 +166,7 @@ public final class ScreenCaptureClient: NSObject, ScreenCapturing, SCStreamOutpu
     configuration.pixelFormat = kCVPixelFormatType_32BGRA
     configuration.showsCursor = true
 
+    log.debug("zoom of \(rect.x, privacy: .public) \(rect.y, privacy: .public) \(rect.width, privacy: .public) \(rect.height, privacy: .public) at \(width, privacy: .public)×\(height, privacy: .public)")
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: configuration)
     let capturedAt = now
@@ -213,6 +222,7 @@ public final class ScreenCaptureClient: NSObject, ScreenCapturing, SCStreamOutpu
   // MARK: - SCStreamDelegate
 
   public func stream(_ stream: SCStream, didStopWithError error: any Error) {
+    log.error("capture stopped with an error: \(error.localizedDescription, privacy: .public)")
     let continuation = state.withState { state -> AsyncStream<Frame>.Continuation? in
       defer { state.continuation = nil }
       return state.continuation

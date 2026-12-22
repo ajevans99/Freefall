@@ -2,6 +2,9 @@ import CommandLanguage
 import Dependencies
 import Engine
 import Foundation
+import os
+
+private let log = FreefallLog.logger(.runner)
 
 /// Runs the engine's commands one at a time, in order, on this Mac.
 ///
@@ -29,7 +32,7 @@ public actor CommandRunner {
   private let overlay: any OverlayPresenting
   private let geometry: @Sendable () -> ScreenGeometry
   private let report: Report
-  private let onConfirmChange: @Sendable (Bool) -> Void
+  private let onConfirmChange: @Sendable (Command.Confirm?) -> Void
 
   private var queue: [CommandEnvelope] = []
   private var worker: Task<Void, Never>?
@@ -39,14 +42,14 @@ public actor CommandRunner {
 
   /// - Parameters:
   ///   - report: Called exactly once for every command that is enqueued.
-  ///   - onConfirmChange: Called with `true` when a countdown starts and `false` when it ends, so the
-  ///     input monitor knows to let Tab through.
+  ///   - onConfirmChange: Called with the confirm when its countdown starts and `nil` when it ends, so
+  ///     the input monitor knows to let Tab through and a voice front end can mention it.
   public init(
     executor: any InputExecuting,
     overlay: any OverlayPresenting,
     geometry: @escaping @Sendable () -> ScreenGeometry,
     report: @escaping Report,
-    onConfirmChange: @escaping @Sendable (Bool) -> Void = { _ in }
+    onConfirmChange: @escaping @Sendable (Command.Confirm?) -> Void = { _ in }
   ) {
     self.executor = executor
     self.overlay = overlay
@@ -91,8 +94,9 @@ public actor CommandRunner {
   private func drain(generation g: Int) async {
     while g == generation, !queue.isEmpty {
       let envelope = queue.removeFirst()
+      let startedAt = now
       let outcome = await execute(envelope, generation: g)
-      finish(envelope, outcome)
+      finish(envelope, outcome, startedAt: startedAt)
     }
     if g == generation { worker = nil }
   }
@@ -152,7 +156,7 @@ public actor CommandRunner {
       await overlay.endConfirm()
       return .cancelled
     }
-    onConfirmChange(true)
+    onConfirmChange(confirm)
     let outcome = await withCheckedContinuation {
       (continuation: CheckedContinuation<ConfirmOutcome, Never>) in
       let timer = Task { [clock] in
@@ -165,7 +169,7 @@ public actor CommandRunner {
       }
       activeConfirm = ActiveConfirm(continuation: continuation, timer: timer)
     }
-    onConfirmChange(false)
+    onConfirmChange(nil)
     await overlay.endConfirm()
     return outcome
   }
@@ -185,7 +189,17 @@ public actor CommandRunner {
     }
   }
 
-  private func finish(_ envelope: CommandEnvelope, _ outcome: CommandResult.Outcome) {
-    report(CommandResult(id: envelope.id, outcome: outcome, executedAt: now))
+  private func finish(_ envelope: CommandEnvelope, _ outcome: CommandResult.Outcome, startedAt: Date? = nil) {
+    let result = CommandResult(id: envelope.id, outcome: outcome, startedAt: startedAt, executedAt: now)
+    switch outcome {
+    case .completed:
+      let took = startedAt.map { Int(result.executedAt.timeIntervalSince($0) * 1000) } ?? 0
+      log.debug("\(envelope.id, privacy: .public) \(envelope.command.redactedLine, privacy: .public): done in \(took, privacy: .public) ms")
+    case .failed(let reason):
+      log.error("\(envelope.id, privacy: .public) \(envelope.command.redactedLine, privacy: .public): failed: \(reason, privacy: .public)")
+    case .cancelled:
+      log.info("\(envelope.id, privacy: .public) \(envelope.command.kind, privacy: .public): cancelled")
+    }
+    report(result)
   }
 }

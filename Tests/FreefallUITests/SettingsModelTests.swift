@@ -5,6 +5,7 @@ import DependenciesTestSupport
 import Foundation
 import FreefallUI
 import Synchronization
+import Telemetry
 import Testing
 
 struct KeychainFailure: Error {}
@@ -93,7 +94,7 @@ struct SettingsModelTests {
     let configuration = try #require(model.configuration)
     #expect(configuration.name == "OpenAI")
     #expect(configuration.endpoint.absoluteString == "https://api.openai.com/v1/chat/completions")
-    #expect(configuration.model == "gpt-4.1-mini")
+    #expect(configuration.model == "gpt-6.1-terra")
     #expect(configuration.apiKey == "sk-1234")
     #expect(configuration.tokenLimitField == .maxCompletionTokens)
     #expect(configuration.reasoningEffort == "minimal")
@@ -161,7 +162,7 @@ struct SettingsModelTests {
     #expect(keychain.values["openAI"] == "sk-openai-new")
     #expect(model.apiKey == "sk-or")
     #expect(model.baseURL == "https://openrouter.ai/api/v1")
-    #expect(model.model == "openai/gpt-4.1-mini")
+    #expect(model.model == "openai/gpt-6.1-terra")
     #expect(store.current.preset == .openRouter)
   }
 
@@ -334,6 +335,160 @@ struct SettingsModelTests {
     model.apiKey = "sk-typed"
     await model.testConnectionButtonTapped()
     #expect(keychain.values["openAI"] == "sk-typed")
+  }
+
+  @Test func settingsSavedBeforeVoiceAndSetupExistedStillLoad() throws {
+    let saved = """
+      {"backend":"openAICompatible","preset":"openRouter","baseURL":"https://openrouter.ai/api/v1",\
+      "model":"openai/gpt-6-luna","consentedHosts":["openrouter.ai"]}
+      """
+    let settings = try JSONDecoder().decode(AppSettings.self, from: Data(saved.utf8))
+    #expect(settings.preset == .openRouter)
+    #expect(settings.model == "openai/gpt-6.1-terra")
+    #expect(settings.consentedHosts == ["openrouter.ai"])
+    expectNoDifference(settings.voice, VoiceSettings())
+    #expect(!settings.setupCompleted)
+    expectNoDifference(settings.diagnostics, DiagnosticsSettings())
+    let partial = try JSONDecoder().decode(DiagnosticsSettings.self, from: Data(#"{"keepsScreenshots":false}"#.utf8))
+    expectNoDifference(partial, DiagnosticsSettings(keepsScreenshots: false))
+
+    let odd = #"{"voice":"  ","idleMinutes":500,"speechEagerness":"frantic","consent":"everything"}"#
+    let voice = try JSONDecoder().decode(VoiceSettings.self, from: Data(odd.utf8))
+    expectNoDifference(voice, VoiceSettings(idleMinutes: 30))
+  }
+
+  @Test(arguments: [
+    ("openAI", "https://api.openai.com/v1", "gpt-6-luna", "gpt-6.1-terra"),
+    ("openAI", "https://api.openai.com/v1", "gpt-4.1-mini", "gpt-6.1-terra"),
+    ("openAI", "https://api.openai.com/v1", "gpt-5.6-terra", "gpt-5.6-terra"),
+    ("openAI", "https://example.azure.com/v1", "gpt-6-luna", "gpt-6-luna"),
+    ("ollama", "http://localhost:11434/v1", "gpt-6-luna", "gpt-6-luna"),
+  ])
+  func aSavedFormerDefaultModelMovesToTheNewDefault(
+    preset: String, baseURL: String, saved: String, loaded: String
+  ) throws {
+    let json = """
+      {"backend":"openAICompatible","preset":"\(preset)","baseURL":"\(baseURL)",\
+      "model":"\(saved)","consentedHosts":[]}
+      """
+    let settings = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+    #expect(settings.model == loaded)
+  }
+
+  @Test(arguments: [
+    ("http://localhost:4318", "http://localhost:4318/v1/traces"),
+    ("http://192.168.1.20:4318/", "http://192.168.1.20:4318/v1/traces"),
+    ("https://otel.example.com/v1/traces", "https://otel.example.com/v1/traces"),
+    ("http://otel.example.com", nil),
+    ("localhost:4318", nil),
+  ])
+  func tracesGoOverHTTPSUnlessTheCollectorIsOnYourNetwork(endpoint: String, expected: String?) {
+    let url = try? DiagnosticsSettings(tracingEndpoint: endpoint).tracesURL.get()
+    #expect(url?.absoluteString == expected)
+  }
+
+  @Test func theTestTraceReportsWhetherTheCollectorAcceptedIt() async {
+    let accepts = Mutex(false)
+    let model = await withDependencies {
+      $0.telemetry = TelemetryClient(makePipeline: { _ in .discarding() }, sendTestTrace: { _ in accepts.withLock { $0 } })
+    } operation: {
+      await makeModel()
+    }
+    await withDependencies {
+      $0.telemetry = TelemetryClient(makePipeline: { _ in .discarding() }, sendTestTrace: { _ in accepts.withLock { $0 } })
+    } operation: {
+      model.diagnostics.tracingEndpoint = "http://otel.example.com"
+      await model.sendTestTraceButtonTapped()
+      #expect(model.traceCheck == .failed(DiagnosticsSettings.EndpointProblem.insecure(host: "otel.example.com").description))
+
+      model.diagnostics.tracingEndpoint = "http://localhost:4318"
+      await model.sendTestTraceButtonTapped()
+      guard case .failed(let message) = model.traceCheck else {
+        Issue.record("expected a failure, got \(model.traceCheck)")
+        return
+      }
+      #expect(message.contains("http://localhost:4318/v1/traces"))
+
+      accepts.withLock { $0 = true }
+      await model.sendTestTraceButtonTapped()
+      guard case .succeeded = model.traceCheck else {
+        Issue.record("expected success, got \(model.traceCheck)")
+        return
+      }
+      model.diagnosticsChanged(endpointChanged: true)
+      #expect(model.traceCheck == .idle)
+    }
+  }
+
+  @Test func voiceUsesTheOpenAIKeyWhicheverProviderDoesTheWork() async {
+    let keychain = KeychainSpy(["openAI": "sk-openai", "openRouter": "sk-or"])
+    let model = await makeModel(settings: AppSettings(preset: .openAI), keychain: keychain)
+    #expect(model.voiceSharesProviderKey)
+    #expect(model.voiceAPIKey == "sk-openai")
+
+    model.preset = .openRouter
+    model.presetChanged()
+    #expect(!model.voiceSharesProviderKey)
+    #expect(model.apiKey == "sk-or")
+    #expect(model.voiceAPIKey == "sk-openai")
+
+    model.voiceAPIKey = " sk-voice "
+    model.persist()
+    #expect(keychain.values["openAI"] == "sk-voice")
+    #expect(keychain.values["openRouter"] == "sk-or")
+
+    model.preset = .openAI
+    model.presetChanged()
+    #expect(model.apiKey == "sk-voice")
+    #expect(model.voiceAPIKey == "sk-voice")
+  }
+
+  @Test func agreeingToVoiceWithoutTheScreenDoesNotCoverSharingIt() async {
+    let store = SettingsStore()
+    let model = await makeModel(store: store)
+    #expect(!model.voice.hasConsent)
+
+    model.recordVoiceConsent()
+    #expect(store.current.voice.consent == .audio)
+    #expect(model.voice.hasConsent)
+
+    model.voice.sharesScreen = true
+    #expect(!model.voice.hasConsent)
+    model.recordVoiceConsent()
+    #expect(store.current.voice.consent == .audioAndScreen)
+
+    model.forgetVoiceConsentButtonTapped()
+    #expect(store.current.voice.consent == nil)
+  }
+
+  @Test func theVoiceTestNeedsAKeyAndReportsHowFastGPTLiveAnswered() async {
+    let checked = Mutex<[String]>([])
+    let model = withDependencies {
+      $0.settingsClient = SettingsStore().client
+      $0.keychain = KeychainSpy().client
+      $0.voiceClient = VoiceClient(
+        makeTransport: { _, _ in fatalError("unused") },
+        check: { key in
+          checked.withLock { $0.append(key) }
+          return 1.62
+        })
+    } operation: {
+      SettingsModel()
+    }
+    await model.task()
+
+    await model.testVoiceButtonTapped()
+    expectNoDifference(model.voiceCheck, .failed("Add your OpenAI API key first."))
+
+    model.voiceAPIKey = "sk-1"
+    #expect(model.voiceCheck == .idle)
+    await model.testVoiceButtonTapped()
+    guard case .succeeded(let message) = model.voiceCheck else {
+      Issue.record("Expected success, got \(model.voiceCheck)")
+      return
+    }
+    #expect(message.contains("1.6 s"))
+    #expect(checked.withLock { $0 } == ["sk-1"])
   }
 
   @Test(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil, "Uses the login keychain"))

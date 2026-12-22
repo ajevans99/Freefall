@@ -14,17 +14,17 @@ public struct StopHotkeyClient: Sendable {
 
 @MainActor
 private enum LiveStopHotkey {
-  static var hotkey: StopHotkey?
+  static var hotkey: GlobalHotkey?
 }
 
 extension StopHotkeyClient: DependencyKey {
   public static var liveValue: StopHotkeyClient {
     StopHotkeyClient { handler in
       LiveStopHotkey.hotkey?.unregister()
-      let hotkey = StopHotkey(handler: handler)
+      let hotkey = GlobalHotkey(shortcut: .stop, handler: handler)
       guard hotkey.register() else { return nil }
       LiveStopHotkey.hotkey = hotkey
-      return StopHotkey.Shortcut.standard.display
+      return GlobalHotkey.Shortcut.stop.display
     }
   }
 

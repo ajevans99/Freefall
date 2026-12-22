@@ -105,6 +105,14 @@ public struct ModelRequest: Sendable {
 public protocol ModelBackend: Sendable {
   var descriptor: BackendDescriptor { get }
   func respond(to request: ModelRequest) -> AsyncThrowingStream<ModelChunk, any Error>
+  /// The image bytes this backend sends (or would send) for `frame`, for session recordings.
+  func encodedImage(for frame: Frame) -> Data?
+}
+
+extension ModelBackend {
+  public func encodedImage(for frame: Frame) -> Data? {
+    frame.jpegData(quality: 0.7)
+  }
 }
 
 public struct BackendUnavailable: Error, CustomStringConvertible, Sendable {
