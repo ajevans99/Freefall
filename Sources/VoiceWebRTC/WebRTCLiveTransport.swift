@@ -111,7 +111,7 @@ public final class WebRTCLiveTransport: LiveTransport, @unchecked Sendable {
   }
 
   public func setMicrophoneMuted(_ muted: Bool) async {
-    let (track, factory) = lock.withLock { (microphone, factory) }
+    let (track, factory) = lock.withLock { (self.microphone, self.factory) }
     track?.isEnabled = !muted
     // Also mutes at the audio engine, so no audio leaves the input at all while muted.
     _ = factory?.audioDeviceModule.setMicrophoneMuted(muted)
