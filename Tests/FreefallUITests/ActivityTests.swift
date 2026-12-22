@@ -44,6 +44,27 @@ struct ActivityStepTests {
     #expect((text?.count ?? 0) < 70)
   }
 
+  @Test func aFoldedFeedKeepsTheLatestRequestTheStepCountAndHowItEnded() {
+    let click = ActivityStep(symbol: "cursorarrow.click", text: "Clicked")
+    let typed = ActivityStep(symbol: "keyboard", text: "Typed “hi”")
+    let paused = ActivityItem(id: 5, kind: .note("Paused: you used the mouse"))
+    let folded = FoldedActivity([
+      ActivityItem(id: 1, kind: .request("first")),
+      ActivityItem(id: 2, kind: .step(click, count: 2)),
+      ActivityItem(id: 3, kind: .heard("then say hi")),
+      ActivityItem(id: 4, kind: .step(typed, count: 1)),
+      paused,
+    ])
+    expectNoDifference(folded.outcome, paused)
+    expectNoDifference(folded.summary, "“then say hi” · 3 steps")
+
+    // Still going: nothing to keep apart from the steps.
+    let midway = FoldedActivity([ActivityItem(id: 1, kind: .step(click, count: 1))])
+    #expect(midway.outcome == nil)
+    expectNoDifference(midway.summary, "1 step")
+    #expect(FoldedActivity([paused]).summary == nil)
+  }
+
   private static func parse(_ line: String) -> Command? {
     StreamParser.parse(line + "\n").compactMap { event -> Command? in
       if case .command(let command, _) = event { return command }
@@ -86,6 +107,44 @@ struct ActivityFeedTests {
         .step(ActivityStep(symbol: "command", text: "Pressed ⌘S"), count: 1),
         .result(.done("All done")),
       ])
+  }
+
+  @Test(
+    .dependencies {
+      $0.runtimeFactory = fakeFactory(
+        backend: ScriptedBackend(turns: [
+          ScriptedTurn("click 5 5\nclick 5 5\n"),
+          ScriptedTurn("done \"All done\"\n"),
+        ]))
+    })
+  func afterATaskTheFeedFoldsAwayAndOpensWhileThePointerIsOverTheBar() async {
+    let model = AppModel()
+    model.prompt = "say hi"
+    await model.runButtonTapped()
+    await waitUntil(model.isFeedCollapsed, "the feed to fold")
+    expectNoDifference(FoldedActivity(model.activity).summary, "“say hi” · 2 steps")
+    expectNoDifference(FoldedActivity(model.activity).outcome?.kind, .result(.done("All done")))
+
+    model.commandBarHoverChanged(true)
+    #expect(!model.isFeedCollapsed)
+    model.commandBarHoverChanged(false)
+    await waitUntil(model.isFeedCollapsed, "the feed to fold again")
+  }
+
+  @Test(.dependencies { $0.runtimeFactory = fakeFactory(backend: HangingBackend()) })
+  func theFeedStaysOpenWhileATaskRuns() async {
+    let model = AppModel()
+    model.prompt = "go"
+    let run = Task { await model.runButtonTapped() }
+    await waitUntil(model.isTaskRunning, "the task")
+    model.commandBarHoverChanged(true)
+    model.commandBarHoverChanged(false)
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(!model.isFeedCollapsed)
+
+    await model.stopButtonTapped()
+    await run.value
+    await waitUntil(model.isFeedCollapsed, "the feed to fold once it stopped")
   }
 
   @Test(.dependencies { $0.runtimeFactory = fakeFactory(backend: HangingBackend()) })

@@ -18,8 +18,8 @@ The reference below is generated from the source of truth, `Sources/CommandLangu
 
 ## Safety
 
-- `confirm "label" MS : ACTION` shows a countdown over the screen before it runs a pointer or keyboard action. **Tab** runs it immediately, **Esc** cancels it, and any other physical input cancels it too. Nothing runs until the countdown ends.
-- When the user touches the mouse or keyboard, every queued command is dropped, held keys and buttons are released, and the model is told the user took over.
+- `confirm "label" MS : ACTION` shows a countdown over the screen before it runs a pointer or keyboard action. **Tab** runs it immediately, **Esc** cancels it, and a click, scroll or any other key cancels it too. Moving the mouse doesn't, but the action then waits until the mouse is still. Nothing runs until the countdown ends.
+- When the user clicks, scrolls or presses a key, every queued command is dropped, held keys and buttons are released, and the model is told the user took over. While they only move the mouse, pointer and keyboard commands wait until it has been still for a second.
 - The system prompt asks the model to wrap anything consequential (sending, buying, posting, deleting, changing settings) in `confirm`.
 
 ## Reference
@@ -175,7 +175,7 @@ confirm "label" MS : ACTION
 confirm cancel
 ```
 
-Show a visible countdown of MS milliseconds (500 to 30000) and run ACTION when it ends. The user can press Tab to proceed immediately, or press Escape or move the mouse to cancel. Always use this before anything consequential: sending, buying, posting, deleting, or closing without saving. ACTION is one of move, click, drag, scroll, type or key. `confirm cancel` dismisses a pending confirmation.
+Show a visible countdown of MS milliseconds (500 to 30000) and run ACTION when it ends. The user can press Tab to proceed immediately, or press Escape or click to cancel. Always use this before anything consequential: sending, buying, posting, deleting, or closing without saving. ACTION is one of move, click, drag, scroll, type or key. `confirm cancel` dismisses a pending confirmation.
 
 Examples:
 

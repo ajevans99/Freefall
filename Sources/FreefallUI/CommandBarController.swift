@@ -5,7 +5,8 @@ import SwiftUI
 
 /// Shows the command bar in a floating panel that doesn't take focus from other apps unless you type
 /// in it. While a task runs the panel lets clicks through and gives up the keyboard, because the
-/// model can't see Freefall's own windows and would otherwise click or type into it.
+/// model can't see Freefall's own windows and would otherwise click or type into it. While you move
+/// the mouse Freefall holds its actions, so then the bar takes clicks again.
 @MainActor
 public final class CommandBarController: NSObject, NSWindowDelegate {
   private let model: AppModel
@@ -35,8 +36,8 @@ public final class CommandBarController: NSObject, NSWindowDelegate {
     anchor = UserDefaults.standard.string(forKey: Self.anchorKey).map(NSPointFromString)
     Task { await model.task() }
     Task { [weak self, model] in
-      for await state in Observations({ (model.isCommandBarShown, model.isTaskRunning) }) {
-        self?.sync(shown: state.0, running: state.1)
+      for await state in Observations({ (model.isCommandBarShown, model.isTaskRunning, model.isPointerBusy) }) {
+        self?.sync(shown: state.0, running: state.1, pointerBusy: state.2)
       }
     }
     if !model.needsSetup { show() }
@@ -68,7 +69,7 @@ public final class CommandBarController: NSObject, NSWindowDelegate {
     }
   }
 
-  private func sync(shown: Bool, running: Bool) {
+  private func sync(shown: Bool, running: Bool, pointerBusy: Bool) {
     guard shown else {
       panel?.orderOut(nil)
       return
@@ -77,7 +78,7 @@ public final class CommandBarController: NSObject, NSWindowDelegate {
     self.panel = panel
     let appearing = !panel.isVisible
     if appearing { model.refreshPermissions() }
-    panel.ignoresMouseEvents = running
+    panel.ignoresMouseEvents = running && !pointerBusy
     panel.alphaValue = running ? 0.9 : 1
     if appearing { place(panel) }
     if running {

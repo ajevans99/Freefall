@@ -33,7 +33,8 @@ Tip: macOS ties permissions to the app's code signature. With the default ad-hoc
 - [ ] Drag the bar somewhere else; it reopens there after hiding, and after a relaunch. Unplugging that display puts it back above the Dock.
 - [ ] Return runs the task. As soon as it starts, keystrokes go to the app underneath, not the bar, and clicks on the bar pass through to whatever is below (try a task that clicks where the bar sits).
 - [ ] The feed grows upward and shows steps in words ("Clicked ×2", "Typed “hello”", "Pressed ⌘S"), a "Thinking…" row while the model works, then a Done/Stopped/Failed card. Long sessions scroll inside the feed.
-- [ ] Move the mouse during a task: it pauses, the feed says so, and the bar takes clicks again (Stop, End session, typing a follow-up).
+- [ ] Move the mouse during a task: it doesn't pause. The bar takes clicks while you move (try **Stop**), the feed says "Waiting while you use the mouse…" while an action is held, and Freefall carries on about a second after you stop. Clicking elsewhere pauses the task, and the bar then takes clicks (End session, typing a follow-up).
+- [ ] A few seconds after a task ends or pauses, the feed folds to one line (“request” · N steps) above how it ended. Pointing at the bar opens it again, and it folds again a few seconds after the pointer leaves. It stays open while a task runs.
 - [ ] The model chip switches between the demo and your provider, toggles Dry run (a yellow badge), and opens Model Settings. It is disabled during a session and shows an orange cloud for cloud providers.
 - [ ] **Details** opens the screen preview, the raw log and latency; **Clear** empties the feed but not the log.
 - [ ] The bar looks right in light and dark mode, with Reduce Transparency on, and with a large text size.
@@ -65,7 +66,8 @@ Run these with a model or script that issues one command each, and check the res
 
 ## Taking over
 
-- [ ] While the demo runs, move the mouse. The pointer stops being driven, the status says "Paused", and the model is not called again until you send a message.
+- [ ] While the demo runs, click somewhere. The pointer stops being driven, the status says "Paused", and the model is not called again until you send a message.
+- [ ] While the demo runs, move the mouse without clicking. Nothing pauses; the next click or keystroke waits until the mouse has been still for about a second. Resting a hand on the mouse (a few points of jitter) doesn't hold it up.
 - [ ] The same for pressing any key, and for scrolling.
 - [ ] Freefall's own pointer moves and key presses never trigger this by themselves (run the demo hands off the whole way).
 - [ ] Clicking the command bar's send button to start a task does not pause it immediately.
@@ -75,7 +77,7 @@ Run these with a model or script that issues one command each, and check the res
 
 - [ ] During a countdown, **Tab** runs the action immediately and the Tab does not reach the app underneath.
 - [ ] **Esc** cancels it and nothing runs.
-- [ ] Moving the mouse cancels it. Let it run out untouched and the action runs.
+- [ ] A click or any other key cancels it. Moving the mouse doesn't; if the countdown runs out while you move it, the action waits until the mouse is still. Let it run out untouched and the action runs.
 - [ ] The command bar shows the countdown too, with its label and a bar that runs out, and goes away when it is answered.
 - [ ] Without the Accessibility permission, Tab cancels instead of proceeding (fail safe).
 
@@ -123,7 +125,7 @@ These need a real microphone, speakers and an OpenAI key with GPT-Live access. A
 
 - [ ] Run a task. When it ends, **Details** lists it under **Recordings** with its request, time and length; `~/Library/Logs/Freefall/Sessions/` has a matching folder with `session.json`, `events.jsonl`, `system-prompt.txt` and `frames/`.
 - [ ] Selecting it shows one card per turn: the screenshot the model was sent (matching what was on screen then), numbered markers where it moved, clicked, dragged or scrolled, the model's text, each command with ✓/✗/⊘ and its time, and the settle wait. Clicking a screenshot enlarges it.
-- [ ] Take over with the mouse mid-task: the recording shows the intervention, and if the model was still writing, a turn cancelled because you took over. Stopping while the model writes shows a turn cancelled as "stopped".
+- [ ] Take over by clicking mid-task: the recording shows the intervention, and if the model was still writing, a turn cancelled because you took over. Stopping while the model writes shows a turn cancelled as "stopped".
 - [ ] With a cloud provider and a wrong key, the failed turn shows the provider's error and the latency summary counts a failed turn.
 - [ ] `grep -rF "<your key>" ~/Library/Logs/Freefall` finds nothing.
 - [ ] **Show in Finder**, **Export as Replay…** (the `.jsonl` loads with `ScriptedTurn.parseReplay`) and **Delete** work; the recording being written can't be deleted.

@@ -56,7 +56,7 @@ struct SetupView: View {
         Text("Welcome to Freefall")
           .font(.largeTitle.bold())
         Text(
-          "Freefall looks at your screen and uses your Mac for you, clicking, typing and scrolling while you watch. Move the mouse at any time to take over."
+          "Freefall looks at your screen and uses your Mac for you, clicking, typing and scrolling while you watch. Click or type at any time to take over."
         )
         .multilineTextAlignment(.center)
         .foregroundStyle(.secondary)
@@ -94,7 +94,7 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 10) {
           shortcut(model.commandBarShortcut ?? "Menu bar icon", "Show or hide the command bar")
           shortcut(model.stopShortcut ?? "Stop button", "Stop everything, from any app")
-          shortcut("Move the mouse", "Take over; Freefall pauses")
+          shortcut("Click or type", "Take over; Freefall pauses")
         }
         .padding(14)
         .background(.background.secondary, in: .rect(cornerRadius: 12))

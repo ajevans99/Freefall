@@ -14,7 +14,9 @@ struct ActivityFeedView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       indicators
-      if !model.activity.isEmpty || model.isTaskRunning {
+      if model.isFeedCollapsed {
+        foldedFeed
+      } else if !model.activity.isEmpty || model.isTaskRunning {
         feed
       }
       cards
@@ -23,6 +25,7 @@ struct ActivityFeedView: View {
     .padding(14)
     .frame(maxWidth: .infinity, alignment: .leading)
     .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    .animation(.smooth(duration: 0.25), value: model.isFeedCollapsed)
   }
 
   // MARK: - Privacy indicators
@@ -86,6 +89,30 @@ struct ActivityFeedView: View {
         proxy.scrollTo(model.isTaskRunning ? Int.max : model.activity.last?.id, anchor: .bottom)
       }
     }
+  }
+
+  /// A few seconds after a task stops: one line for the steps, and how it ended.
+  private var foldedFeed: some View {
+    let folded = FoldedActivity(model.activity)
+    return VStack(alignment: .leading, spacing: 8) {
+      if let summary = folded.summary {
+        Label {
+          Text(summary)
+            .lineLimit(1)
+        } icon: {
+          Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .help("Point at the bar to see every step")
+      }
+      if let outcome = folded.outcome {
+        ActivityRow(item: outcome)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .transition(.opacity)
   }
 
   // MARK: - Cards that need an answer
@@ -165,7 +192,7 @@ struct ActivityFeedView: View {
 
   private var hint: String {
     let stop = model.stopShortcut.map { "\($0) stops" } ?? "Stop button stops"
-    return model.isTaskRunning ? "\(stop) · moving the mouse takes over" : "\(stop) · Esc hides"
+    return model.isTaskRunning ? "\(stop) · clicking or typing takes over" : "\(stop) · Esc hides"
   }
 }
 
@@ -286,8 +313,9 @@ struct ResultCard: View {
   }
 }
 
-/// The countdown before a consequential action. Moving the mouse counts as taking over, so the
-/// answers are keys (and words, while voice is on) rather than buttons.
+/// The countdown before a consequential action. While a task runs the bar lets clicks through, and a
+/// click counts as taking over, so the answers are keys (and words, while voice is on) rather than
+/// buttons.
 struct ConfirmCard: View {
   let confirm: PendingConfirm
   let voiceOn: Bool

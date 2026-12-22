@@ -26,6 +26,52 @@ public struct ActivityItem: Identifiable, Hashable, Sendable {
     self.id = id
     self.kind = kind
   }
+
+  /// How a task ended or why it stopped, or what GPT-Live said last: what a folded feed keeps showing.
+  var isOutcome: Bool {
+    switch kind {
+    case .result, .note, .warning, .spoken: true
+    case .request, .heard, .step: false
+    }
+  }
+}
+
+/// The feed with its steps folded away: the latest request, how many steps there were, and how it
+/// ended.
+public struct FoldedActivity: Hashable, Sendable {
+  public var request: String?
+  public var steps: Int
+  public var outcome: ActivityItem?
+
+  public init(_ activity: [ActivityItem]) {
+    var folded = activity[...]
+    if let last = folded.last, last.isOutcome {
+      outcome = last
+      folded = folded.dropLast()
+    } else {
+      outcome = nil
+    }
+    request = folded.reversed().lazy.compactMap { item -> String? in
+      switch item.kind {
+      case .request(let text), .heard(let text): text
+      default: nil
+      }
+    }.first
+    steps = folded.reduce(0) { total, item in
+      if case .step(_, let count) = item.kind { total + count } else { total }
+    }
+  }
+
+  /// One line standing in for everything folded, or `nil` if nothing was.
+  public var summary: String? {
+    let count = steps == 1 ? "1 step" : "\(steps) steps"
+    switch (request, steps) {
+    case (let request?, 0): return "“\(request)”"
+    case (let request?, _): return "“\(request)” · \(count)"
+    case (nil, 0): return nil
+    case (nil, _): return count
+    }
+  }
 }
 
 public enum ActivityResult: Hashable, Sendable {

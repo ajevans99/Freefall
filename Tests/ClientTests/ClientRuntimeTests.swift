@@ -79,6 +79,35 @@ import Testing
     expectNoDifference(rig.monitor.activeChanges.last, false)
   }
 
+  @Test func movingTheMouseHoldsTheNextActionInsteadOfPausing() async throws {
+    let rig = RuntimeRig(script: [
+      ScriptedTurn("wait 100\nclick 5 5\n"),
+      ScriptedTurn("done\n"),
+    ])
+    try await rig.start()
+    rig.runtime.send("go")
+    await rig.waitUntil(rig.collector.engineEvents.contains { if case .command = $0 { true } else { false } }, "commands")
+
+    rig.monitor.simulate(.pointerMoved)
+    await rig.advance(.milliseconds(100))
+    await rig.waitUntil(
+      rig.collector.events.contains { if case .waitingForPointer(true) = $0 { true } else { false } },
+      "the click to wait for the mouse")
+    #expect(rig.executor.started.isEmpty)
+
+    #expect(rig.collector.events.contains { if case .pointerBusy(true) = $0 { true } else { false } })
+
+    await rig.advance(.seconds(1))
+    await rig.waitUntil(
+      rig.collector.events.contains { if case .pointerBusy(false) = $0 { true } else { false } },
+      "the mouse to count as still")
+    await rig.advance(.milliseconds(150))
+    await rig.waitUntil(rig.executor.performed.count == 1, "the click once the mouse is still")
+    #expect(rig.collector.events.contains { if case .waitingForPointer(false) = $0 { true } else { false } })
+    #expect(!rig.collector.statuses.contains { if case .paused = $0 { true } else { false } })
+    #expect(!rig.collector.events.contains { if case .intervention = $0 { true } else { false } })
+  }
+
   @Test func afterAPauseANewMessageTellsTheModelTheUserTookOver() async throws {
     let rig = RuntimeRig(script: [
       ScriptedTurn("wait 5000\n"),

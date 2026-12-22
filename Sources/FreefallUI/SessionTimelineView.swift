@@ -202,7 +202,7 @@ struct SessionTimelineView: View {
 
   static func describe(_ scope: InputScope) -> String {
     switch scope {
-    case .pointer: "You moved the mouse: Freefall paused"
+    case .pointer: "You clicked or scrolled: Freefall paused"
     case .keyboard: "You typed: Freefall paused"
     case .all: "You used the mouse and keyboard: Freefall paused"
     case .voice: "You said no: the confirm was cancelled"

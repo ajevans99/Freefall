@@ -74,7 +74,7 @@ public enum CommandReference {
       verb: "confirm",
       usage: ["confirm \"label\" MS : ACTION", "confirm cancel"],
       summary:
-        "Show a visible countdown of MS milliseconds (500 to 30000) and run ACTION when it ends. The user can press Tab to proceed immediately, or press Escape or move the mouse to cancel. Always use this before anything consequential: sending, buying, posting, deleting, or closing without saving. ACTION is one of move, click, drag, scroll, type or key. `confirm cancel` dismisses a pending confirmation.",
+        "Show a visible countdown of MS milliseconds (500 to 30000) and run ACTION when it ends. The user can press Tab to proceed immediately, or press Escape or click to cancel. Always use this before anything consequential: sending, buying, posting, deleting, or closing without saving. ACTION is one of move, click, drag, scroll, type or key. `confirm cancel` dismisses a pending confirmation.",
       examples: ["confirm \"Send the message\" 3000 : click 812 604", "confirm cancel"]
     ),
     CommandSpec(

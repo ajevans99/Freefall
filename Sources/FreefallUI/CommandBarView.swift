@@ -42,7 +42,10 @@ struct CommandBarView: View {
     .fixedSize()
     .animation(.smooth(duration: 0.25), value: showsFeed)
     .animation(.easeOut(duration: 0.15), value: showsHideButton)
-    .onHover { isHovering = $0 }
+    .onHover { hovering in
+      isHovering = hovering
+      model.commandBarHoverChanged(hovering)
+    }
     .onGeometryChange(for: CGSize.self) { $0.size } action: { onSizeChange($0) }
     .onChange(of: focusRequests, initial: true) { promptFocused = true }
     .onExitCommand { hide() }

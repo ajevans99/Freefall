@@ -19,8 +19,9 @@ public enum SystemPrompt {
       last command has run and the screen has stopped changing, you receive a new screenshot (or are told \
       the screen did not change) and continue from there.
       - Messages that start with [freefall] come from the app, not from the user.
-      - The user can take over at any time by touching the mouse or keyboard. If they do, your remaining \
-      commands are discarded and you are told. Do not resume until they ask you to.
+      - The user can take over at any time by clicking, scrolling or typing. If they do, your remaining \
+      commands are discarded and you are told. Do not resume until they ask you to. While they only move \
+      the mouse, your next pointer or keyboard command waits until it is still.
 
       Working well
       - Aim at the center of the target. Do a few steps at a time and check the result in the next \

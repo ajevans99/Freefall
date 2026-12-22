@@ -16,7 +16,7 @@ import Testing
     let log: ResultLog
     let clock: TestClock<Duration>
 
-    init() {
+    init(handoff: Duration = .zero) {
       let executor = RecordingExecutor()
       let overlay = RecordingOverlay()
       let log = ResultLog()
@@ -38,7 +38,10 @@ import Testing
               display: CGRect(x: 0, y: 0, width: 100, height: 100))
           },
           report: { log.record($0) },
-          onConfirmChange: { log.recordArmed($0 != nil) })
+          onConfirmChange: { log.recordArmed($0 != nil) },
+          handoff: handoff,
+          onPointerBusy: { log.recordPointerBusy($0) },
+          onPointerWait: { log.recordPointerWait($0) })
       }
     }
   }
@@ -94,6 +97,118 @@ import Testing
     await rig.runner.enqueue(try envelope(2, "key enter"))
     await rig.log.waitForResults(2)
     expectNoDifference(rig.log.outcomes, [1: .failed("boom"), 2: .completed])
+  }
+
+  // MARK: - The user's pointer
+
+  @Test func actionsWaitUntilTheMouseHasBeenStillForASecond() async throws {
+    let rig = Rig()
+    await rig.runner.pointerMoved()
+    await rig.runner.enqueue(try envelope(1, #"label 5 5 "here""#))
+    await rig.runner.enqueue(try envelope(2, "click 5 5"))
+    await rig.log.waitForResults(1)
+    await pause()
+    // Drawing on the overlay doesn't need the pointer; the click waits.
+    expectNoDifference(rig.log.outcomes, [1: .completed])
+    #expect(rig.executor.started.isEmpty)
+    expectNoDifference(rig.log.pointerWaits, [true])
+
+    // Still moving: the second starts over.
+    await rig.clock.advance(by: .milliseconds(900))
+    await rig.runner.pointerMoved()
+    await pause()
+    await rig.clock.advance(by: .milliseconds(900))
+    await pause()
+    #expect(rig.executor.started.isEmpty)
+
+    await rig.clock.advance(by: .milliseconds(100))
+    await rig.log.waitForResults(2)
+    expectNoDifference(rig.executor.performed, [.click(.init(at: PicturePoint(x: 5, y: 5)))])
+    expectNoDifference(rig.log.outcomes, [1: .completed, 2: .completed])
+    expectNoDifference(rig.log.pointerWaits, [true, false])
+    // Busy once for the whole stretch of movement.
+    expectNoDifference(rig.log.pointerBusy, [true, false])
+  }
+
+  @Test func theFrontEndHearsTheMouseIsStillBeforeFreefallActsAgain() async throws {
+    let rig = Rig(handoff: .milliseconds(150))
+    await rig.runner.pointerMoved()
+    await rig.runner.enqueue(try envelope(1, "click"))
+    await pause()
+    await rig.clock.advance(by: .seconds(1))
+    await pause()
+    expectNoDifference(rig.log.pointerBusy, [true, false])
+    #expect(rig.executor.started.isEmpty)
+
+    // Moving again during the handoff makes it busy again.
+    await rig.runner.pointerMoved()
+    await pause()
+    expectNoDifference(rig.log.pointerBusy, [true, false, true])
+    await rig.clock.advance(by: .seconds(1))
+    await pause()
+    #expect(rig.executor.started.isEmpty)
+
+    await rig.clock.advance(by: .milliseconds(150))
+    await rig.log.waitForResults(1)
+    expectNoDifference(rig.executor.performed, [.click(.init())])
+    expectNoDifference(rig.log.pointerBusy, [true, false, true, false])
+  }
+
+  @Test func onceTheMouseIsStillActionsRunWithoutWaiting() async throws {
+    let rig = Rig()
+    await rig.runner.pointerMoved()
+    await pause()
+    await rig.clock.advance(by: .seconds(1))
+    await pause()
+    await rig.runner.enqueue(try envelope(1, "click"))
+    await rig.log.waitForResults(1)
+    expectNoDifference(rig.executor.performed, [.click(.init())])
+    #expect(rig.log.pointerWaits.isEmpty)
+  }
+
+  @Test func lettingGoOfHeldKeysDoesNotWaitForTheMouse() async throws {
+    let rig = Rig()
+    await rig.runner.pointerMoved()
+    await rig.runner.enqueue(try envelope(1, "release shift"))
+    await rig.log.waitForResults(1)
+    expectNoDifference(rig.executor.performed, [try parse("release shift")])
+    #expect(rig.log.pointerWaits.isEmpty)
+  }
+
+  @Test func aConfirmThatRunsOutWhileTheMouseMovesWaitsForIt() async throws {
+    let rig = Rig()
+    await rig.runner.enqueue(try envelope(1, #"confirm "Send" 1000 : key enter"#))
+    await pause()
+    await rig.clock.advance(by: .milliseconds(500))
+    await rig.runner.pointerMoved()
+    await pause()
+    await rig.clock.advance(by: .milliseconds(500))
+    await pause()
+    // The countdown ran out, but the key waits for the mouse.
+    expectNoDifference(rig.log.armedChanges, [true, false])
+    #expect(rig.executor.started.isEmpty)
+
+    await rig.clock.advance(by: .milliseconds(500))
+    await rig.log.waitForResults(1)
+    expectNoDifference(rig.executor.performed, [.key(try #require(KeyChord(parsing: "enter")))])
+  }
+
+  @Test func takingOverWhileAnActionWaitsDropsIt() async throws {
+    let rig = Rig()
+    await rig.runner.pointerMoved()
+    await rig.runner.enqueue(try envelope(1, "click"))
+    await rig.runner.enqueue(try envelope(2, "key enter"))
+    await pause()
+    expectNoDifference(rig.log.pointerWaits, [true])
+
+    await rig.runner.cancelAll()
+    await rig.log.waitForResults(2)
+    expectNoDifference(rig.log.outcomes, [1: .cancelled, 2: .cancelled])
+    expectNoDifference(rig.log.pointerWaits, [true, false])
+
+    await rig.clock.advance(by: .seconds(5))
+    await pause()
+    #expect(rig.executor.started.isEmpty)
   }
 
   // MARK: - Confirm

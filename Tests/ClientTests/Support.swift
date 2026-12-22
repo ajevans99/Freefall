@@ -92,15 +92,21 @@ final class RecordingOverlay: OverlayPresenting, Sendable {
 final class ResultLog: Sendable {
   private let state = Mutex<[CommandResult]>([])
   private let confirmChanges = Mutex<[Bool]>([])
+  private let pointerWaitChanges = Mutex<[Bool]>([])
+  private let pointerBusyChanges = Mutex<[Bool]>([])
 
   var results: [CommandResult] { state.withLock { $0 } }
   var outcomes: [Int: CommandResult.Outcome] {
     Dictionary(uniqueKeysWithValues: results.map { ($0.id.rawValue, $0.outcome) })
   }
   var armedChanges: [Bool] { confirmChanges.withLock { $0 } }
+  var pointerWaits: [Bool] { pointerWaitChanges.withLock { $0 } }
+  var pointerBusy: [Bool] { pointerBusyChanges.withLock { $0 } }
 
   func record(_ result: CommandResult) { state.withLock { $0.append(result) } }
   func recordArmed(_ armed: Bool) { confirmChanges.withLock { $0.append(armed) } }
+  func recordPointerWait(_ waiting: Bool) { pointerWaitChanges.withLock { $0.append(waiting) } }
+  func recordPointerBusy(_ busy: Bool) { pointerBusyChanges.withLock { $0.append(busy) } }
 
   func waitForResults(_ count: Int) async {
     while state.withLock({ $0.count }) < count { await pause() }

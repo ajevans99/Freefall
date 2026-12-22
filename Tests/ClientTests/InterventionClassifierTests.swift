@@ -51,12 +51,23 @@ import Testing
     }
   }
 
-  @Test func smallPointerJitterIsIgnoredButRealTravelCounts() {
+  @Test func smallPointerJitterIsIgnoredButRealTravelIsReported() {
     var classifier = activeClassifier()
     expectNoDifference(classifier.classify(input(.pointerMoved(dx: 2, dy: 1), at: 101.00)), .ignore)
     expectNoDifference(classifier.classify(input(.pointerMoved(dx: 2, dy: 1), at: 101.05)), .ignore)
     expectNoDifference(
-      classifier.classify(input(.pointerMoved(dx: 9, dy: 0), at: 101.10)), .intervention(.pointer))
+      classifier.classify(input(.pointerMoved(dx: 9, dy: 0), at: 101.10)), .pointerActive)
+  }
+
+  @Test func movingThePointerNeverTakesOverAndIsReportedAtMostFiveTimesASecond() {
+    var classifier = activeClassifier()
+    var verdicts: [InterventionClassifier.Verdict] = []
+    // A second of steady, fast movement: 60 events of 20 points each.
+    for step in 0..<60 {
+      verdicts.append(classifier.classify(input(.pointerMoved(dx: 20, dy: 0), at: 101 + Double(step) / 60)))
+    }
+    #expect(!verdicts.contains { if case .intervention = $0 { true } else { false } })
+    expectNoDifference(verdicts.filter { $0 == .pointerActive }.count, 5)
   }
 
   @Test func slowDriftDoesNotAddUp() {
@@ -68,10 +79,9 @@ import Testing
     }
   }
 
-  @Test func oneBigFlickCountsAtOnce() {
+  @Test func oneBigFlickIsReportedAtOnce() {
     var classifier = activeClassifier()
-    expectNoDifference(
-      classifier.classify(input(.pointerMoved(dx: 40, dy: 30))), .intervention(.pointer))
+    expectNoDifference(classifier.classify(input(.pointerMoved(dx: 40, dy: 30))), .pointerActive)
   }
 
   @Test func strayMotionRightAfterAStartIsIgnored() {

@@ -18,6 +18,7 @@ extension InputMonitor: InputWatching {}
 ///
 ///     capture ──frames──▶ engine ──commands──▶ runner ──▶ input executor / overlay
 ///     monitor ──intervention──▶ runner (flush now) + engine (pause)
+///     monitor ──pointer moved──▶ runner (hold actions until the mouse is still)
 ///
 /// The runtime owns no UI. A front end sends utterances in and reads `events`.
 public actor ClientRuntime {
@@ -32,6 +33,11 @@ public actor ClientRuntime {
     case confirm(Command.Confirm?)
     /// The user took over (or said "no" to a confirm), so the task paused.
     case intervention(InputScope)
+    /// The user started moving the mouse (`true`), or it has been still long enough that Freefall
+    /// will act again. Freefall doesn't act in between, so a front end can take clicks.
+    case pointerBusy(Bool)
+    /// An action is waiting for the user to stop moving the mouse (`true`), or has stopped waiting.
+    case waitingForPointer(Bool)
   }
 
   /// Builds the monitor and starts it. Throws if input monitoring is not allowed.
@@ -173,7 +179,9 @@ public actor ClientRuntime {
         onConfirmChange: { confirm in
           monitor?.setConfirmArmed(confirm != nil)
           sink.yield(.confirm(confirm))
-        })
+        },
+        onPointerBusy: { busy in sink.yield(.pointerBusy(busy)) },
+        onPointerWait: { waiting in sink.yield(.waitingForPointer(waiting)) })
     }
   }
 
@@ -222,6 +230,8 @@ public actor ClientRuntime {
       engine.send(.userIntervened(scope, at: now))
       sink.yield(.intervention(scope))
       await runner?.cancelAll()
+    case .pointerMoved:
+      await runner?.pointerMoved()
     case .proceedConfirm:
       await runner?.proceedConfirm()
     case .declineConfirm:

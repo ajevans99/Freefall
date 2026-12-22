@@ -7,12 +7,15 @@ import Synchronization
 
 /// Watches for the user physically using the mouse or keyboard while Freefall is acting.
 ///
-/// A listen-only event tap on its own thread feeds `InterventionClassifier`. While a confirm countdown
+/// A listen-only event tap on its own thread feeds `InterventionClassifier`: clicks, scrolls and keys
+/// take over, while pointer motion only asks Freefall to wait until the mouse is still. While a confirm countdown
 /// is showing, a second, short-lived tap swallows Tab (proceed) and Escape (decline) so they do not
 /// reach the app underneath. Freefall's own events carry `SystemInputExecutor.marker` and are skipped.
 public final class InputMonitor: Sendable {
   public enum Signal: Hashable, Sendable {
     case intervention(InputScope)
+    /// The user moved the mouse. Hold the next action until it has been still for a moment.
+    case pointerMoved
     case proceedConfirm
     case declineConfirm
   }
@@ -138,9 +141,10 @@ public final class InputMonitor: Sendable {
 
   private func handleListen(_ type: CGEventType, _ event: CGEvent) {
     guard let input = physicalInput(type, event) else { return }
-    let verdict = state.withLock { $0.classifier.classify(input) }
-    if case .intervention(let scope) = verdict {
-      handler(.intervention(scope))
+    switch state.withLock({ $0.classifier.classify(input) }) {
+    case .intervention(let scope): handler(.intervention(scope))
+    case .pointerActive: handler(.pointerMoved)
+    case .ignore: break
     }
   }
 

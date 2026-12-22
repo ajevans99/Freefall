@@ -29,25 +29,34 @@ public struct PhysicalInput: Hashable, Sendable {
   }
 }
 
-/// Decides when the user has physically taken over: a real click, key press, scroll, or a real
-/// mouse movement of more than a few points. Freefall's own events are never interventions.
+/// Decides when the user has physically taken over: a real click, key press or scroll. Moving the
+/// mouse more than a few points doesn't take over; it reports that the user is using the pointer, so
+/// Freefall waits for it to be still before acting. Freefall's own events are never either.
 public struct InterventionClassifier: Sendable {
   public struct Policy: Hashable, Sendable {
-    /// How far the pointer must travel (points) within `travelWindow` to count.
+    /// How far the pointer must travel (points) within `travelWindow` to count as the user moving it.
     public var pointerTravel: Double
     public var travelWindow: TimeInterval
+    /// While the pointer keeps moving, report it at most this often.
+    public var pointerReportInterval: TimeInterval
     /// Right after a task starts, stray pointer motion and key repeats from the action that started it are ignored.
     public var grace: TimeInterval
 
-    public init(pointerTravel: Double = 12, travelWindow: TimeInterval = 0.3, grace: TimeInterval = 0.35) {
+    public init(
+      pointerTravel: Double = 12, travelWindow: TimeInterval = 0.3, pointerReportInterval: TimeInterval = 0.2,
+      grace: TimeInterval = 0.35
+    ) {
       self.pointerTravel = pointerTravel
       self.travelWindow = travelWindow
+      self.pointerReportInterval = pointerReportInterval
       self.grace = grace
     }
   }
 
   public enum Verdict: Hashable, Sendable {
     case ignore
+    /// The user is moving the pointer. Not a takeover: Freefall holds its next action until it is still.
+    case pointerActive
     case intervention(InputScope)
   }
 
@@ -60,6 +69,7 @@ public struct InterventionClassifier: Sendable {
   private var lastFlags: KeyModifiers = []
   private var travel: Double = 0
   private var lastPointerEvent: TimeInterval = -.infinity
+  private var lastPointerReport: TimeInterval = -.infinity
 
   public init(policy: Policy = Policy()) {
     self.policy = policy
@@ -71,6 +81,7 @@ public struct InterventionClassifier: Sendable {
     activatedAt = time
     travel = 0
     lastPointerEvent = -.infinity
+    lastPointerReport = -.infinity
   }
 
   public mutating func deactivate() {
@@ -106,7 +117,9 @@ public struct InterventionClassifier: Sendable {
       travel += (dx * dx + dy * dy).squareRoot()
       guard travel >= policy.pointerTravel else { return .ignore }
       travel = 0
-      return .intervention(.pointer)
+      guard input.timestamp - lastPointerReport >= policy.pointerReportInterval else { return .ignore }
+      lastPointerReport = input.timestamp
+      return .pointerActive
 
     case .keyDown(let code, let isRepeat):
       if isRepeat && inGrace { return .ignore }

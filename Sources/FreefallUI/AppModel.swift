@@ -78,6 +78,14 @@ public final class AppModel {
   public let overlay = OverlayController()
   /// The command bar's feed for the current session, in words. The full log stays in `log`.
   public private(set) var activity: [ActivityItem] = []
+  /// The feed folds its steps away a few seconds after a task stops, and opens again when the
+  /// pointer is over the command bar or something new happens.
+  public private(set) var isFeedCollapsed = false
+  /// The user is moving the mouse during a task, so Freefall holds its actions and the command bar
+  /// can take clicks.
+  public private(set) var isPointerBusy = false
+  /// Freefall is holding its next action until the user stops moving the mouse.
+  public private(set) var isWaitingForPointer = false
   /// The confirm countdown that is showing, if any.
   public private(set) var pendingConfirm: PendingConfirm?
   /// Whether the floating command bar is on screen.
@@ -98,6 +106,9 @@ public final class AppModel {
   @ObservationIgnored @Dependency(\.telemetry) private var telemetry
 
   @ObservationIgnored private var runtime: ClientRuntime?
+  @ObservationIgnored private var isCommandBarHovered = false
+  @ObservationIgnored private var feedCollapseTask: Task<Void, Never>?
+  static let feedCollapseDelay: Duration = .seconds(5)
   @ObservationIgnored private var lingerTask: Task<Void, Never>?
   @ObservationIgnored private var nextLogID = 1
   @ObservationIgnored private var lastPreviewAt = Date.distantPast
@@ -161,6 +172,7 @@ public final class AppModel {
   }
 
   public var statusText: String {
+    if isTaskRunning && isWaitingForPointer { return "Waiting while you use the mouse…" }
     switch status {
     case .idle: return "Ready"
     case .waitingForScreen: return "Waiting for the screen…"
@@ -309,6 +321,9 @@ public final class AppModel {
     status = .idle
     activity = []
     captionItems = [:]
+    isPointerBusy = false
+    isWaitingForPointer = false
+    expandFeed()
     pendingConfirm = nil
     latency.removeAll()
     latencyLogURL = nil
@@ -501,6 +516,7 @@ public final class AppModel {
     let item: ActivityItem.Kind = phrase.speaker == .user ? .heard(text) : .spoken(text)
     if let id = captionItems[phrase.id], let index = activity.firstIndex(where: { $0.id == id }) {
       activity[index].kind = item
+      activityChanged()
     } else {
       captionItems[phrase.id] = addActivity(item)
     }
@@ -588,6 +604,13 @@ public final class AppModel {
   public func clearActivityButtonTapped() {
     activity = []
     captionItems = [:]
+    expandFeed()
+  }
+
+  /// The pointer entered (`true`) or left the command bar.
+  public func commandBarHoverChanged(_ hovering: Bool) {
+    isCommandBarHovered = hovering
+    if hovering { expandFeed() } else { scheduleFeedCollapse() }
   }
 
   func stopHotkeyPressed() async {
@@ -629,6 +652,8 @@ public final class AppModel {
     isSessionActive = false
     activeBackend = nil
     pendingConfirm = nil
+    isPointerBusy = false
+    isWaitingForPointer = false
   }
 
   /// Starts recording and tracing the session the settings ask for, and returns the recorder.
@@ -694,6 +719,10 @@ public final class AppModel {
       }
     case .intervention:
       break
+    case .pointerBusy(let busy):
+      isPointerBusy = busy
+    case .waitingForPointer(let waiting):
+      isWaitingForPointer = waiting
     }
   }
 
@@ -739,6 +768,8 @@ public final class AppModel {
     case .commandResult(let result): observe(.commandResult(result: result))
     case .notice(let text): observe(.notice(text: text))
     case .intervention(let scope): observe(.intervention(scope: scope))
+    case .pointerBusy, .waitingForPointer:
+      break
     case .confirm(let confirm):
       observe(confirm.map { .confirmArmed(label: $0.label, milliseconds: $0.milliseconds) } ?? .confirmEnded)
     case .frame:
@@ -756,7 +787,7 @@ public final class AppModel {
       voiceInbox.yield(confirm.map { .confirmArmed(label: $0.label, milliseconds: $0.milliseconds) } ?? .confirmEnded)
     case .frame(let frame):
       if voiceSharesScreen { voiceInbox.yield(.frame(frame)) }
-    case .commandResult, .notice, .intervention:
+    case .commandResult, .notice, .intervention, .pointerBusy, .waitingForPointer:
       break
     }
   }
@@ -800,6 +831,39 @@ public final class AppModel {
     case .idle, .waitingForScreen, .thinking, .acting, .settling:
       break
     }
+    if isTaskRunning {
+      expandFeed()
+    } else {
+      isPointerBusy = false
+      isWaitingForPointer = false
+      scheduleFeedCollapse()
+    }
+  }
+
+  // MARK: - Feed
+
+  private func activityChanged() {
+    expandFeed()
+    scheduleFeedCollapse()
+  }
+
+  private func expandFeed() {
+    feedCollapseTask?.cancel()
+    feedCollapseTask = nil
+    if isFeedCollapsed { isFeedCollapsed = false }
+  }
+
+  private func scheduleFeedCollapse() {
+    feedCollapseTask?.cancel()
+    feedCollapseTask = nil
+    guard !isTaskRunning, !isCommandBarHovered, !activity.isEmpty, !isFeedCollapsed else { return }
+    let clock = self.clock
+    feedCollapseTask = Task { [weak self] in
+      do { try await clock.sleep(for: Self.feedCollapseDelay) } catch { return }
+      guard !Task.isCancelled, let self else { return }
+      self.feedCollapseTask = nil
+      self.isFeedCollapsed = true
+    }
   }
 
   private func scheduleShutdown(of runtime: ClientRuntime, after delay: Duration) {
@@ -832,6 +896,7 @@ public final class AppModel {
     activity.append(ActivityItem(id: id, kind: kind))
     nextActivityID += 1
     if activity.count > 200 { activity.removeFirst(activity.count - 200) }
+    activityChanged()
     return id
   }
 
@@ -841,6 +906,7 @@ public final class AppModel {
       previous == step
     {
       activity[last].kind = .step(step, count: count + 1)
+      activityChanged()
     } else {
       addActivity(.step(step, count: 1))
     }
