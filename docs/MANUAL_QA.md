@@ -118,6 +118,20 @@ These need a real microphone, speakers and an OpenAI key with GPT-Live access. A
 - [ ] With screen sharing on, ask "what's on my screen?". GPT-Live describes it; small text may be wrong.
 - [ ] After a voice session, the latency section in **Details** shows the voice rows and the billed seconds, and the `.jsonl` file has `delegation` and `voice_session` lines and no API key.
 
+## Diagnostics
+
+- [ ] Run a task. When it ends, **Details** lists it under **Recordings** with its request, time and length; `~/Library/Logs/Freefall/Sessions/` has a matching folder with `session.json`, `events.jsonl`, `system-prompt.txt` and `frames/`.
+- [ ] Selecting it shows one card per turn: the screenshot the model was sent (matching what was on screen then), numbered markers where it moved, clicked, dragged or scrolled, the model's text, each command with ✓/✗/⊘ and its time, and the settle wait. Clicking a screenshot enlarges it.
+- [ ] Take over with the mouse mid-task: the recording shows the intervention, and if the model was still writing, a turn cancelled because you took over. Stopping while the model writes shows a turn cancelled as "stopped".
+- [ ] With a cloud provider and a wrong key, the failed turn shows the provider's error and the latency summary counts a failed turn.
+- [ ] `grep -rF "<your key>" ~/Library/Logs/Freefall` finds nothing.
+- [ ] **Show in Finder**, **Export as Replay…** (the `.jsonl` loads with `ScriptedTurn.parseReplay`) and **Delete** work; the recording being written can't be deleted.
+- [ ] With **Keep the screenshots the model saw** off, the next recording has no `frames` and the cards say the screenshot wasn't kept. With **Record sessions** off, no folder is written.
+- [ ] After 21 sessions only the newest 20 folders remain.
+- [ ] `log stream --level debug --predicate 'subsystem == "io.github.ajevans99.Freefall"'` shows turns, requests, commands and capture while a task runs, and nothing every second while Freefall sits idle with no permissions window open.
+- [ ] Start Jaeger (see [DIAGNOSTICS.md](DIAGNOSTICS.md)), turn on **Send traces** and press **Send Test Trace**: it reports success, and with Jaeger stopped it says nothing accepted the trace. After a task, Jaeger's UI shows service **Freefall** with a session span, turns, `chat <model>` spans with token counts, and command spans; none contain your request or typed text.
+- [ ] An `http://` collector address for a public host is refused with a message asking for `https`.
+
 ## Displays
 
 - [ ] With two displays, the overlay and pointer mapping are right on the main display.
