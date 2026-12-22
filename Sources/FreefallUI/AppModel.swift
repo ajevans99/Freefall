@@ -1,11 +1,14 @@
+import AppKit
 import Backends
 import Client
 import CommandLanguage
 import CoreGraphics
 import Dependencies
+import Diagnostics
 import Engine
 import Foundation
 import Observation
+import Telemetry
 import Voice
 
 @MainActor
@@ -80,6 +83,7 @@ public final class AppModel {
   /// Whether the floating command bar is on screen.
   public var isCommandBarShown = false
   public let setup: SetupModel
+  public let recordings = RecordingsModel()
 
   @ObservationIgnored @Dependency(\.permissions) private var permissionsClient
   @ObservationIgnored @Dependency(\.runtimeFactory) private var runtimeFactory
@@ -90,6 +94,8 @@ public final class AppModel {
   @ObservationIgnored @Dependency(\.date) private var date
   @ObservationIgnored @Dependency(\.voiceClient) private var voiceClient
   @ObservationIgnored @Dependency(\.permissionGuide) private var permissionGuide
+  @ObservationIgnored @Dependency(\.recordingStore) private var recordingStore
+  @ObservationIgnored @Dependency(\.telemetry) private var telemetry
 
   @ObservationIgnored private var runtime: ClientRuntime?
   @ObservationIgnored private var lingerTask: Task<Void, Never>?
@@ -106,6 +112,8 @@ public final class AppModel {
   /// Transcript phrase → the feed item showing it.
   @ObservationIgnored private var captionItems: [Int: Int] = [:]
   @ObservationIgnored private var nextActivityID = 1
+  /// The session recorder and tracer, while a runtime is up.
+  @ObservationIgnored private var observers: [any SessionObserver] = []
 
   public init() {
     @Dependency(\.permissions) var client
@@ -177,15 +185,33 @@ public final class AppModel {
     stopShortcut = stopHotkey.register { [weak self] in
       Task { await self?.stopHotkeyPressed() }
     }
-    while !Task.isCancelled {
+    refreshPermissions()
+    // Coming back from System Settings activates Freefall; views that show permissions also watch them.
+    for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification)
+      .map({ _ in () })
+    {
       refreshPermissions()
-      try? await clock.sleep(for: .seconds(1))
     }
   }
 
   public func refreshPermissions() {
-    permissions = permissionsClient.current()
+    let new = permissionsClient.current()
+    if new != permissions {
+      uiLog.info(
+        "permissions: screen \(new.screenRecording, privacy: .public), accessibility \(new.accessibility, privacy: .public), input \(new.inputMonitoring, privacy: .public), microphone \(new.microphone, privacy: .public)"
+      )
+    }
+    permissions = new
     setup.permissionsChanged(permissions)
+  }
+
+  /// Re-checks permissions every second for as long as the calling view is on screen. Each check
+  /// asks macOS's privacy database, so nothing polls while no view shows permissions.
+  public func watchPermissions() async {
+    while !Task.isCancelled {
+      refreshPermissions()
+      do { try await clock.sleep(for: .seconds(1)) } catch { return }
+    }
   }
 
   /// Asks macOS for a permission, then shows where to turn it on: its System Settings pane, with
@@ -236,6 +262,7 @@ public final class AppModel {
   /// Checks permissions and screenshot consent, then starts a runtime. `nil` if something is in the
   /// way: an error (in `startError`) or a consent dialog that is now showing.
   private func startRuntime(then resume: CloudConsent.Resume) async -> ClientRuntime? {
+    refreshPermissions()
     let missing = taskPermissions.filter { !isGranted($0) }
     guard missing.isEmpty else {
       startError = "Grant \(missing.map(\.title).joined(separator: ", ")) first."
@@ -263,14 +290,18 @@ public final class AppModel {
     }
 
     startError = nil
+    let recorder = startObservers(provider: provider, voice: resume == .talk)
     let runtime: ClientRuntime
     do {
       runtime = try runtimeFactory.make(
         RuntimeSetup(
-          backend: settings.backend, provider: provider, dryRun: dryRun, overlay: overlay))
+          backend: settings.backend, provider: provider, dryRun: dryRun, overlay: overlay, recorder: recorder))
       try await runtime.start()
     } catch {
       startError = error.localizedDescription
+      await finishObservers()
+      if let recorder { try? FileManager.default.removeItem(at: recorder.folder) }
+      recordings.sessionEnded()
       return nil
     }
     self.runtime = runtime
@@ -422,6 +453,7 @@ public final class AppModel {
   }
 
   private func handle(_ event: VoiceEvent) {
+    if let record = Self.record(of: event) { observe(.voice(record: record)) }
     switch event {
     case .listening, .delegated:
       break
@@ -496,6 +528,22 @@ public final class AppModel {
     voiceConsentedOnce = false
   }
 
+  private static func record(of event: VoiceEvent) -> VoiceRecord? {
+    switch event {
+    case .listening(let sessionID): .listening(sessionID: sessionID)
+    case .phrase(let phrase):
+      .phrase(id: phrase.id, speaker: phrase.speaker == .user ? .user : .assistant, text: phrase.trimmedText)
+    case .delegated(let request): .delegated(request: request)
+    case .heard(let intent): .heard(intent: intent.rawValue)
+    case .latency(let latency): .latency(latency)
+    case .problem(let message): .problem(message: message)
+    case .ended(let ending):
+      .ended(
+        reason: reason(ending.reason), usageSeconds: ending.summary.usageSeconds, confirmed: ending.summary.confirmed)
+    case .muted, .usage: nil
+    }
+  }
+
   private static func reason(_ reason: VoiceEnding.Reason) -> String {
     switch reason {
     case .userEnded: return "ended"
@@ -555,6 +603,7 @@ public final class AppModel {
   }
 
   private func send(_ text: String, to runtime: ClientRuntime) {
+    observe(.request(text: text, source: .typed))
     append(.user, text)
     addActivity(.request(text))
     runtime.send(text)
@@ -575,13 +624,58 @@ public final class AppModel {
       await voiceLoop?.value
     }
     saveLatencyLog()
+    await finishObservers()
+    recordings.sessionEnded()
     isSessionActive = false
     activeBackend = nil
     pendingConfirm = nil
   }
 
+  /// Starts recording and tracing the session the settings ask for, and returns the recorder.
+  private func startObservers(provider: OpenAICompatibleConfiguration?, voice: Bool) -> SessionRecorder? {
+    let diagnostics = settings.diagnostics
+    let info = SessionInfo(
+      startedAt: now, backend: backendName, host: provider?.host, isRemote: provider?.isRemote ?? false,
+      model: provider?.model, reasoningEffort: provider?.reasoningEffort,
+      imageDetail: provider?.imageDetail?.rawValue, dryRun: dryRun, voice: voice,
+      appVersion: Bundle.main.shortVersion, keepsScreenshots: diagnostics.keepsScreenshots)
+    var recorder: SessionRecorder?
+    if diagnostics.recordsSessions {
+      do {
+        recorder = try SessionRecorder.start(in: recordingStore, info: info)
+      } catch {
+        uiLog.error("could not start a recording: \(error.localizedDescription, privacy: .public)")
+        append(.warning, "Could not record this session: \(error.localizedDescription)")
+      }
+    }
+    observers = recorder.map { [$0] } ?? []
+    if diagnostics.tracingEnabled {
+      switch diagnostics.tracesURL {
+      case .success(let url):
+        observers.append(SessionTracer(info: info, pipeline: telemetry.makePipeline(url)))
+      case .failure(let problem):
+        append(.warning, "Not sending traces: \(problem)")
+      }
+    }
+    recordings.sessionStarted(recorder?.folder)
+    return recorder
+  }
+
+  private func observe(_ event: SessionEvent) {
+    guard !observers.isEmpty else { return }
+    let at = now
+    for observer in observers { observer.record(event, at: at) }
+  }
+
+  private func finishObservers() async {
+    let finishing = observers
+    observers = []
+    for observer in finishing { await observer.finish() }
+  }
+
   private func handle(_ event: ClientRuntime.Event, runtime: ClientRuntime) {
     forwardToVoice(event)
+    record(event)
     switch event {
     case .engine(let event):
       handle(event, runtime: runtime)
@@ -598,6 +692,8 @@ public final class AppModel {
       pendingConfirm = confirm.map {
         PendingConfirm(label: $0.label, milliseconds: $0.milliseconds, armedAt: now)
       }
+    case .intervention:
+      break
     }
   }
 
@@ -623,11 +719,30 @@ public final class AppModel {
       let first = turn.firstChunkAt.map { $0.timeIntervalSince(turn.requestSentAt) }
       var text =
         "\(turn.turn): first words \(first.map(Self.milliseconds) ?? "–"), reply \(Self.milliseconds(total))"
+      switch turn.outcome {
+      case .finished: break
+      case .failed: text += " (failed)"
+      case .cancelled: text += " (cancelled)"
+      }
       if let input = turn.usage?.inputTokens, let cached = turn.usage?.cachedInputTokens {
         text += ", \(cached)/\(input) prompt tokens cached"
       }
       append(.timing, text)
-    case .commandLatency, .finished:
+    case .commandLatency, .finished, .trace:
+      break
+    }
+  }
+
+  private func record(_ event: ClientRuntime.Event) {
+    switch event {
+    case .engine(let event): observe(.engine(event: event))
+    case .commandResult(let result): observe(.commandResult(result: result))
+    case .notice(let text): observe(.notice(text: text))
+    case .intervention(let scope): observe(.intervention(scope: scope))
+    case .confirm(let confirm):
+      observe(confirm.map { .confirmArmed(label: $0.label, milliseconds: $0.milliseconds) } ?? .confirmEnded)
+    case .frame:
+      // The recorder keeps the screenshots the model was sent, not every frame.
       break
     }
   }
@@ -641,7 +756,7 @@ public final class AppModel {
       voiceInbox.yield(confirm.map { .confirmArmed(label: $0.label, milliseconds: $0.milliseconds) } ?? .confirmEnded)
     case .frame(let frame):
       if voiceSharesScreen { voiceInbox.yield(.frame(frame)) }
-    case .commandResult, .notice:
+    case .commandResult, .notice, .intervention:
       break
     }
   }

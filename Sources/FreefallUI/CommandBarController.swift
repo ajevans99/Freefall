@@ -76,6 +76,7 @@ public final class CommandBarController: NSObject, NSWindowDelegate {
     let panel = self.panel ?? makePanel()
     self.panel = panel
     let appearing = !panel.isVisible
+    if appearing { model.refreshPermissions() }
     panel.ignoresMouseEvents = running
     panel.alphaValue = running ? 0.9 : 1
     if appearing { place(panel) }

@@ -1,6 +1,9 @@
 import CommandLanguage
 import Engine
 import Foundation
+import os
+
+private let log = FreefallLog.logger(.voice)
 
 /// What a voice conversation can ask of the task side. The app wires these to `ClientRuntime`, so
 /// this module never depends on the client and can be tested with plain closures.
@@ -152,6 +155,7 @@ public actor VoiceConversation {
   /// Connects and starts listening. Throws if GPT-Live can't be reached or refuses the session.
   public func start() async throws {
     let id = try await session.start()
+    log.info("GPT-Live session \(id, privacy: .public) started (screen shared: \(self.configuration.sharesScreen, privacy: .public))")
     sink.yield(.listening(sessionID: id))
     let events = session.events
     pump = Task { [weak self] in
@@ -263,7 +267,8 @@ public actor VoiceConversation {
         }
       }
 
-    case .cancelPending, .captureZoom, .parseError, .backendActive, .turnLatency, .commandLatency, .finished:
+    case .cancelPending, .captureZoom, .parseError, .backendActive, .turnLatency, .commandLatency, .finished,
+      .trace:
       break
     }
   }
@@ -316,6 +321,7 @@ public actor VoiceConversation {
       sink.yield(.phrase(ledger.append(.assistant, delta)))
     case .delegationCreated(let id, let offset):
       idleFor = .zero
+      log.info("delegation \(id, privacy: .public) at \(offset, privacy: .public) ms")
       // Off the pump, so transcripts keep arriving while it waits; in order, behind any earlier one.
       let previous = delegation
       delegation = Task { [weak self] in
@@ -330,6 +336,7 @@ public actor VoiceConversation {
     case .usage(let seconds, _):
       sink.yield(.usage(seconds: seconds))
     case .error(let info):
+      log.error("GPT-Live error: \(info.message, privacy: .public)")
       sink.yield(.problem(info.message))
     case .started, .outputAudio, .muted, .unmuted, .closed, .info, .other:
       break
@@ -365,6 +372,7 @@ public actor VoiceConversation {
   }
 
   private func act(_ intent: SpokenIntent, on phraseID: Int) async {
+    log.info("acting on a spoken \(String(describing: intent), privacy: .public)")
     ledger.markHandled(phraseID, as: intent)
     confirmCheck?.cancel()
     switch intent {
@@ -415,6 +423,7 @@ public actor VoiceConversation {
       latency.speechEndToDelegationMilliseconds = max(0, offset - end)
     }
     guard !handoff.userText.isEmpty else {
+      log.info("delegation \(id, privacy: .public): nothing new to do")
       latency.outcome = .ignored
       let state = taskRunning ? "Freefall is still working on the current task." : "Freefall has nothing new to do."
       await append(
@@ -428,6 +437,9 @@ public actor VoiceConversation {
     let request = Self.request(from: handoff)
     latency.handedOffAt = now()
     active = latency
+    log.info(
+      "delegation \(id, privacy: .public) handed to the engine (\(request.count, privacy: .public) characters, waited \(Int(waited / .milliseconds(1)), privacy: .public) ms for the transcript)"
+    )
     await control.send(request + "\n" + Self.engineNote)
     sink.yield(.delegated(request))
   }
@@ -500,6 +512,7 @@ public actor VoiceConversation {
     progressFlush?.cancel()
     delegation?.cancel()
     let summary = await session.close()
+    log.info("voice ended (\(String(describing: reason), privacy: .public)), \(summary.usageSeconds ?? -1, privacy: .public) s billed")
     flushLatency()
     sink.yield(.ended(VoiceEnding(reason: reason, summary: summary)))
     sink.finish()
@@ -515,6 +528,7 @@ public actor VoiceConversation {
     progressFlush?.cancel()
     delegation?.cancel()
     let summary = await session.summary
+    log.notice("GPT-Live ended the session: \(String(describing: summary.reason), privacy: .public), \(summary.usageSeconds ?? -1, privacy: .public) s billed")
     flushLatency()
     sink.yield(.ended(VoiceEnding(reason: .closed(summary.reason ?? .connectionLost), summary: summary)))
     sink.finish()

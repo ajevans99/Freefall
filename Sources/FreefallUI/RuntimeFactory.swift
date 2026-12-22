@@ -1,6 +1,7 @@
 import Backends
 import Client
 import Dependencies
+import Diagnostics
 import Engine
 import Foundation
 
@@ -9,17 +10,21 @@ public struct RuntimeSetup: Sendable {
   public var provider: OpenAICompatibleConfiguration?
   public var dryRun: Bool
   public var overlay: OverlayController
+  /// Records what goes to and comes back from the model, when the session is being recorded.
+  public var recorder: SessionRecorder?
 
   public init(
     backend: BackendKind,
     provider: OpenAICompatibleConfiguration? = nil,
     dryRun: Bool,
-    overlay: OverlayController
+    overlay: OverlayController,
+    recorder: SessionRecorder? = nil
   ) {
     self.backend = backend
     self.provider = provider
     self.dryRun = dryRun
     self.overlay = overlay
+    self.recorder = recorder
   }
 }
 
@@ -51,7 +56,7 @@ extension RuntimeFactory: DependencyKey {
 
 @MainActor
 private func makeLiveRuntime(_ setup: RuntimeSetup) throws -> ClientRuntime {
-  let backend: any ModelBackend
+  var backend: any ModelBackend
   var configuration = EngineConfiguration()
   switch setup.backend {
   case .demo:
@@ -60,6 +65,9 @@ private func makeLiveRuntime(_ setup: RuntimeSetup) throws -> ClientRuntime {
     guard let provider = setup.provider else { throw MissingProviderConfiguration() }
     backend = OpenAICompatibleBackend(configuration: provider)
     configuration.modelOptions.maxOutputTokens = outputTokenBudget(for: provider)
+  }
+  if let recorder = setup.recorder {
+    backend = RecordingBackend(wrapping: backend, recorder: recorder)
   }
 
   let engine = withDependencies {

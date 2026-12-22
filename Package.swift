@@ -20,6 +20,7 @@ let package = Package(
     .package(url: "https://github.com/pointfreeco/swift-custom-dump", from: "1.3.0"),
     .package(url: "https://github.com/pointfreeco/swift-clocks", from: "1.0.0"),
     .package(url: "https://github.com/livekit/webrtc-xcframework.git", exact: "150.7871.10"),
+    .package(url: "https://github.com/open-telemetry/opentelemetry-swift.git", from: "3.0.0"),
   ],
   targets: [
     .target(name: "CommandLanguage"),
@@ -50,6 +51,25 @@ let package = Package(
       dependencies: [
         "CommandLanguage",
         "Engine",
+      ]
+    ),
+    // Session recordings: the recorder, the reader the viewer uses, and replay export.
+    .target(
+      name: "Diagnostics",
+      dependencies: [
+        "CommandLanguage",
+        "Engine",
+      ]
+    ),
+    // OpenTelemetry traces of sessions (timings and counts only), off unless turned on in Settings.
+    .target(
+      name: "Telemetry",
+      dependencies: [
+        "CommandLanguage",
+        "Diagnostics",
+        "Engine",
+        .product(name: "OpenTelemetrySdk", package: "opentelemetry-swift"),
+        .product(name: "OpenTelemetryProtocolExporterHTTP", package: "opentelemetry-swift"),
       ]
     ),
     // WebRTC for the app's voice conversations. Kept out of FreefallUI so that test bundles never
@@ -85,7 +105,9 @@ let package = Package(
         "Backends",
         "Client",
         "CommandLanguage",
+        "Diagnostics",
         "Engine",
+        "Telemetry",
         "Voice",
         .product(name: "Dependencies", package: "swift-dependencies"),
       ]
@@ -105,7 +127,9 @@ let package = Package(
         .product(name: "Clocks", package: "swift-clocks"),
         .product(name: "CustomDump", package: "swift-custom-dump"),
         .product(name: "DependenciesTestSupport", package: "swift-dependencies"),
-      ]
+      ],
+      // Replays exported from session recordings (Details → Recordings → Export as Replay…).
+      resources: [.copy("Replays")]
     ),
     .testTarget(
       name: "BackendsTests",
@@ -123,6 +147,27 @@ let package = Package(
         "Backends",
         .product(name: "Clocks", package: "swift-clocks"),
         .product(name: "CustomDump", package: "swift-custom-dump"),
+        .product(name: "DependenciesTestSupport", package: "swift-dependencies"),
+      ]
+    ),
+    .testTarget(
+      name: "DiagnosticsTests",
+      dependencies: [
+        "Diagnostics",
+        "Backends",
+        .product(name: "Clocks", package: "swift-clocks"),
+        .product(name: "CustomDump", package: "swift-custom-dump"),
+        .product(name: "DependenciesTestSupport", package: "swift-dependencies"),
+      ]
+    ),
+    .testTarget(
+      name: "TelemetryTests",
+      dependencies: [
+        "Telemetry",
+        "Diagnostics",
+        "Backends",
+        .product(name: "OpenTelemetrySdk", package: "opentelemetry-swift"),
+        .product(name: "Clocks", package: "swift-clocks"),
         .product(name: "DependenciesTestSupport", package: "swift-dependencies"),
       ]
     ),
@@ -149,6 +194,8 @@ let package = Package(
       name: "FreefallUITests",
       dependencies: [
         "FreefallUI",
+        "Diagnostics",
+        "Telemetry",
         "Voice",
         .product(name: "Clocks", package: "swift-clocks"),
         .product(name: "CustomDump", package: "swift-custom-dump"),

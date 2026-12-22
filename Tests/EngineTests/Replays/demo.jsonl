@@ -1,0 +1,61 @@
+# Freefall replay of a recorded run of the scripted demo, exported by ReplayExporter.
+# Request: Show me the demo
+# Model: Scripted demo · test-model
+# turn#1
+{"turn":0,"text":"# Turn 1:","delayMs":25}
+{"turn":0,"text":" draw on ","delayMs":21}
+{"turn":0,"text":"the overl","delayMs":25}
+{"turn":0,"text":"ay and mo","delayMs":21}
+{"turn":0,"text":"ve the po","delayMs":25}
+{"turn":0,"text":"inter aro","delayMs":24}
+{"turn":0,"text":"und a squ","delayMs":21}
+{"turn":0,"text":"are.\nlabe","delayMs":25}
+{"turn":0,"text":"l 640 86 ","delayMs":25}
+{"turn":0,"text":"\"Freefall","delayMs":23}
+{"turn":0,"text":" demo (sc","delayMs":22}
+{"turn":0,"text":"ripted, n","delayMs":24}
+{"turn":0,"text":"othing is","delayMs":21}
+{"turn":0,"text":" clicked)","delayMs":22}
+{"turn":0,"text":"\"\nmark 38","delayMs":25}
+{"turn":0,"text":"4 180 512","delayMs":23}
+{"turn":0,"text":" 360 yell","delayMs":23}
+{"turn":0,"text":"ow\npen 38","delayMs":25}
+{"turn":0,"text":"4 180 896","delayMs":24}
+{"turn":0,"text":" 180 896 ","delayMs":25}
+{"turn":0,"text":"540 384 5","delayMs":20}
+{"turn":0,"text":"40 384 18","delayMs":24}
+{"turn":0,"text":"0 green\nm","delayMs":20}
+{"turn":0,"text":"ove 384 1","delayMs":22}
+{"turn":0,"text":"80\nwait 2","delayMs":21}
+{"turn":0,"text":"50\nmove 8","delayMs":20}
+{"turn":0,"text":"96 180\nwa","delayMs":25}
+{"turn":0,"text":"it 250\nmo","delayMs":24}
+{"turn":0,"text":"ve 896 54","delayMs":25}
+{"turn":0,"text":"0\nwait 25","delayMs":25}
+{"turn":0,"text":"0\nmove 38","delayMs":25}
+{"turn":0,"text":"4 540\nwai","delayMs":25}
+{"turn":0,"text":"t 250\n","delayMs":21}
+# turn#2
+{"turn":1,"text":"# Turn 2:","delayMs":25}
+{"turn":1,"text":" a confir","delayMs":22}
+{"turn":1,"text":"m countdo","delayMs":22}
+{"turn":1,"text":"wn around","delayMs":22}
+{"turn":1,"text":" a harmle","delayMs":25}
+{"turn":1,"text":"ss pointe","delayMs":23}
+{"turn":1,"text":"r move.\nl","delayMs":23}
+{"turn":1,"text":"abel 640 ","delayMs":25}
+{"turn":1,"text":"633 \"Pres","delayMs":20}
+{"turn":1,"text":"s Tab to ","delayMs":25}
+{"turn":1,"text":"skip the ","delayMs":25}
+{"turn":1,"text":"countdown","delayMs":24}
+{"turn":1,"text":", Esc to ","delayMs":20}
+{"turn":1,"text":"cancel\" c","delayMs":23}
+{"turn":1,"text":"yan\nconfi","delayMs":23}
+{"turn":1,"text":"rm \"Demo ","delayMs":20}
+{"turn":1,"text":"countdown","delayMs":22}
+{"turn":1,"text":"\" 3000 : ","delayMs":24}
+{"turn":1,"text":"move 640 ","delayMs":23}
+{"turn":1,"text":"360\nclear","delayMs":21}
+{"turn":1,"text":"\ndone \"De","delayMs":25}
+{"turn":1,"text":"mo finish","delayMs":25}
+{"turn":1,"text":"ed.\"\n","delayMs":21}

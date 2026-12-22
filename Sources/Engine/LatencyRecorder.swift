@@ -105,7 +105,12 @@ public struct VoiceSessionRecord: Hashable, Sendable, Codable {
 
 /// The numbers that decide how fast Freefall feels.
 public struct LatencySummary: Hashable, Sendable {
+  /// Model calls that finished. The distributions below cover only these.
   public var turns: Int
+  /// Model calls that ended in a backend error.
+  public var failedTurns: Int = 0
+  /// Model calls abandoned because the user took over, sent a new message or stopped.
+  public var cancelledTurns: Int = 0
   public var commands: Int
   /// Screenshot captured → the first command it led to was parsed. The headline number: how long
   /// the user waits before anything starts to happen.
@@ -202,7 +207,8 @@ public struct LatencyRecorder: Sendable {
   }
 
   public var summary: LatencySummary {
-    let turns = turns
+    let allTurns = turns
+    let turns = allTurns.filter(\.outcome.isFinished)
     let commands = commands
     let voice = voice.filter { $0.outcome != .ignored }
     let voiceSessions = voiceSessions
@@ -225,6 +231,8 @@ public struct LatencyRecorder: Sendable {
 
     return LatencySummary(
       turns: turns.count,
+      failedTurns: allTurns.count { if case .failed = $0.outcome { true } else { false } },
+      cancelledTurns: allTurns.count { if case .cancelled = $0.outcome { true } else { false } },
       commands: commands.count,
       captureToFirstCommand: LatencyDistribution(samples: Array(firstReadyPerTurn.values)),
       captureToReady: LatencyDistribution(samples: commands.compactMap(\.captureToReady)),

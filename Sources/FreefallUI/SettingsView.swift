@@ -1,5 +1,6 @@
 import Backends
 import Client
+import Diagnostics
 import SwiftUI
 import Voice
 
@@ -32,10 +33,20 @@ public struct SettingsView: View {
       Tab("Privacy", systemImage: "hand.raised") {
         form { privacySection }
       }
+      Tab("Diagnostics", systemImage: "stethoscope") {
+        form {
+          recordingsSection($settings)
+          tracingSection($settings)
+          logsSection
+        }
+      }
     }
     .frame(width: 560)
     .task { await settings.task() }
     .onChange(of: settings.configuration) { settings.configurationChanged() }
+    .onChange(of: settings.diagnostics) { old, new in
+      settings.diagnosticsChanged(endpointChanged: old.tracingEndpoint != new.tracingEndpoint)
+    }
     .onDisappear { settings.persist() }
   }
 
@@ -157,13 +168,8 @@ public struct SettingsView: View {
         }
       }
     }
-    .task {
-      // Settings can stay open while permissions change in System Settings.
-      while !Task.isCancelled {
-        model.refreshPermissions()
-        try? await Task.sleep(for: .seconds(1))
-      }
-    }
+    // Settings can stay open while permissions change in System Settings.
+    .task { await model.watchPermissions() }
   }
 
   private var privacySection: some View {
@@ -224,6 +230,72 @@ public struct SettingsView: View {
         }
       }
       status(settings.voiceCheck)
+    }
+  }
+
+  private func recordingsSection(_ settings: Bindable<SettingsModel>) -> some View {
+    Section {
+      Toggle("Record sessions", isOn: settings.diagnostics.recordsSessions)
+      Toggle("Keep the screenshots the model saw", isOn: settings.diagnostics.keepsScreenshots)
+        .disabled(!self.settings.diagnostics.recordsSessions)
+      HStack {
+        Button("Show Recordings") { openWindow(id: "details") }
+        Button("Show in Finder") { model.recordings.showFolderButtonTapped() }
+      }
+    } header: {
+      Text("Session recordings")
+    } footer: {
+      Text(
+        "Each session is saved on this Mac in ~/Library/Logs/Freefall/Sessions: what the model was sent and wrote back, every command and how it went. The newest \(RecordingStore.retention) are kept. Recordings include what you asked and typed, but never API keys."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+    }
+  }
+
+  private func tracingSection(_ settings: Bindable<SettingsModel>) -> some View {
+    Section {
+      Toggle("Send traces", isOn: settings.diagnostics.tracingEnabled)
+      TextField(
+        "Collector", text: settings.diagnostics.tracingEndpoint,
+        prompt: Text(DiagnosticsSettings.defaultTracingEndpoint)
+      )
+      .autocorrectionDisabled()
+      if case .failure(let problem) = self.settings.diagnostics.tracesURL {
+        Label(problem.description, systemImage: "info.circle")
+          .font(.caption)
+          .foregroundStyle(.orange)
+      }
+      HStack {
+        Button("Send Test Trace") { Task { await self.settings.sendTestTraceButtonTapped() } }
+          .disabled(self.settings.traceCheck == .testing)
+        if self.settings.traceCheck == .testing {
+          ProgressView().controlSize(.small)
+        }
+      }
+      status(self.settings.traceCheck)
+    } header: {
+      Text("OpenTelemetry")
+    } footer: {
+      Text(
+        "Sends each session's timings, token counts and outcomes to an OTLP/HTTP collector, such as Jaeger running on this Mac. Screenshots, prompts, model replies, typed text and transcripts are never sent. Takes effect from the next session."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+    }
+  }
+
+  private var logsSection: some View {
+    Section {
+      Text(verbatim: #"log stream --level debug --predicate 'subsystem == "io.github.ajevans99.Freefall"'"#)
+        .font(.caption.monospaced())
+        .textSelection(.enabled)
+    } header: {
+      Text("Live logs")
+    } footer: {
+      Text("Run this in Terminal to watch Freefall work, or filter Console.app by the same subsystem.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
   }
 

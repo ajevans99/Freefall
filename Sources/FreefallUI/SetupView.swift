@@ -25,6 +25,7 @@ struct SetupView: View {
     .frame(width: 560, height: 540)
     .animation(.smooth(duration: 0.3), value: setup.step)
     .onAppear { model.setupWindowAppeared() }
+    .task { await model.watchPermissions() }
   }
 
   private var progress: some View {

@@ -57,6 +57,8 @@ struct LatencyView: View {
 
   private var title: String {
     var text = "Latency (\(summary.turns) model calls, \(summary.commands) commands"
+    if summary.failedTurns > 0 { text += ", \(summary.failedTurns) failed" }
+    if summary.cancelledTurns > 0 { text += ", \(summary.cancelledTurns) cancelled" }
     if summary.delegations > 0 { text += ", \(summary.delegations) spoken requests" }
     return text + ")"
   }

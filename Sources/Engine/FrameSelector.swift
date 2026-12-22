@@ -104,9 +104,13 @@ public struct FrameSelector: Sendable {
 
   /// Whether `frame` differs meaningfully from the last frame sent to the model. `true` if none was sent yet.
   public func differsFromSent(_ frame: Frame) -> Bool {
-    guard let fingerprint = FrameFingerprint(frame) else { return true }
-    guard let lastSent else { return true }
-    return isMeaningful(fingerprint.changedCells(comparedTo: lastSent, minimumDelta: policy.cellDelta))
+    changedCellsSinceSent(frame).map(isMeaningful) ?? true
+  }
+
+  /// How many fingerprint cells of `frame` differ from the last frame sent, or `nil` if none was sent.
+  public func changedCellsSinceSent(_ frame: Frame) -> Int? {
+    guard let fingerprint = FrameFingerprint(frame), let lastSent else { return nil }
+    return fingerprint.changedCells(comparedTo: lastSent, minimumDelta: policy.cellDelta)
   }
 
   public mutating func markSent(_ frame: Frame) {

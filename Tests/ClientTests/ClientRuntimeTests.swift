@@ -70,6 +70,7 @@ import Testing
     expectNoDifference(rig.collector.outcomes, [1: .cancelled, 2: .cancelled])
     #expect(rig.executor.started.isEmpty)
     #expect(rig.executor.releaseCount >= 1)
+    #expect(rig.collector.events.contains { if case .intervention(.pointer) = $0 { true } else { false } })
 
     // Nothing resumes by itself, however long we wait.
     await rig.advance(.seconds(30))

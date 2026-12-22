@@ -206,6 +206,16 @@ import Testing
     #expect(full["prompt_cache_key"] as? String == "00000000-0000-0000-0000-0000000000AB")
   }
 
+  @Test func recordingsGetTheExactJPEGThatWasSent() throws {
+    let backend = OpenAICompatibleBackend(configuration: Self.configuration())
+    let frame = Frame.solid(id: FrameID(7), width: 64, height: 48, green: 90)
+    let urlRequest = try backend.urlRequest(for: Self.request(frames: [frame]))
+    let body = try #require(urlRequest.httpBody)
+    let sent = try #require(String(decoding: body, as: UTF8.self).firstMatch(of: /data:image\/jpeg;base64,([A-Za-z0-9+\/=]+)/))
+    let recorded = try #require(backend.encodedImage(for: frame))
+    #expect(Data(base64Encoded: String(sent.1)) == recorded)
+  }
+
   @Test func theSameRequestEncodesToIdenticalBytes() throws {
     let configuration = Self.configuration()
     let first = try ChatCompletionsBody(request: Self.request(), configuration: configuration) { _ in nil }.encoded()

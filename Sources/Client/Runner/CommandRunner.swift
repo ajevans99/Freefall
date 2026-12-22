@@ -2,6 +2,9 @@ import CommandLanguage
 import Dependencies
 import Engine
 import Foundation
+import os
+
+private let log = FreefallLog.logger(.runner)
 
 /// Runs the engine's commands one at a time, in order, on this Mac.
 ///
@@ -91,8 +94,9 @@ public actor CommandRunner {
   private func drain(generation g: Int) async {
     while g == generation, !queue.isEmpty {
       let envelope = queue.removeFirst()
+      let startedAt = now
       let outcome = await execute(envelope, generation: g)
-      finish(envelope, outcome)
+      finish(envelope, outcome, startedAt: startedAt)
     }
     if g == generation { worker = nil }
   }
@@ -185,7 +189,17 @@ public actor CommandRunner {
     }
   }
 
-  private func finish(_ envelope: CommandEnvelope, _ outcome: CommandResult.Outcome) {
-    report(CommandResult(id: envelope.id, outcome: outcome, executedAt: now))
+  private func finish(_ envelope: CommandEnvelope, _ outcome: CommandResult.Outcome, startedAt: Date? = nil) {
+    let result = CommandResult(id: envelope.id, outcome: outcome, startedAt: startedAt, executedAt: now)
+    switch outcome {
+    case .completed:
+      let took = startedAt.map { Int(result.executedAt.timeIntervalSince($0) * 1000) } ?? 0
+      log.debug("\(envelope.id, privacy: .public) \(envelope.command.redactedLine, privacy: .public): done in \(took, privacy: .public) ms")
+    case .failed(let reason):
+      log.error("\(envelope.id, privacy: .public) \(envelope.command.redactedLine, privacy: .public): failed: \(reason, privacy: .public)")
+    case .cancelled:
+      log.info("\(envelope.id, privacy: .public) \(envelope.command.kind, privacy: .public): cancelled")
+    }
+    report(result)
   }
 }

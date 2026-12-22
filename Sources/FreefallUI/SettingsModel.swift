@@ -27,6 +27,8 @@ public final class SettingsModel {
   public var voice: VoiceSettings
   public private(set) var voiceCheck = ConnectionStatus.idle
   public var setupCompleted: Bool
+  public var diagnostics: DiagnosticsSettings
+  public private(set) var traceCheck = ConnectionStatus.idle
   /// The OpenAI key while another provider is selected above (then `apiKey` belongs to that one).
   private var otherOpenAIKey = ""
 
@@ -34,6 +36,7 @@ public final class SettingsModel {
   @ObservationIgnored @Dependency(\.keychain) private var keychain
   @ObservationIgnored @Dependency(\.connectionTester) private var connectionTester
   @ObservationIgnored @Dependency(\.voiceClient) private var voiceClient
+  @ObservationIgnored @Dependency(\.telemetry) private var telemetry
 
   @ObservationIgnored private var keyOwner: ProviderPreset
   @ObservationIgnored private var storedKey = ""
@@ -52,6 +55,7 @@ public final class SettingsModel {
     consentedHosts = settings.consentedHosts
     voice = settings.voice
     setupCompleted = settings.setupCompleted
+    diagnostics = settings.diagnostics
     keyOwner = settings.preset
   }
 
@@ -66,7 +70,7 @@ public final class SettingsModel {
     AppSettings(
       backend: backend, preset: preset, baseURL: baseURL, model: model,
       reasoningEffort: reasoningEffort, imageDetail: imageDetail, consentedHosts: consentedHosts,
-      voice: voice, setupCompleted: setupCompleted)
+      voice: voice, setupCompleted: setupCompleted, diagnostics: diagnostics)
   }
 
   /// GPT-Live always uses the OpenAI provider's key, whichever provider does the tasks.
@@ -180,6 +184,30 @@ public final class SettingsModel {
   public func forgetConsentsButtonTapped() {
     consentedHosts = []
     persist()
+  }
+
+  /// Saves recording and tracing choices as they change; they apply from the next session.
+  public func diagnosticsChanged(endpointChanged: Bool) {
+    settingsClient.save(snapshot)
+    if endpointChanged { traceCheck = .idle }
+  }
+
+  public func sendTestTraceButtonTapped() async {
+    switch diagnostics.tracesURL {
+    case .failure(let problem):
+      traceCheck = .failed(problem.description)
+    case .success(let url):
+      traceCheck = .testing
+      let accepted = await telemetry.sendTestTrace(url)
+      guard diagnostics.tracesURL == .success(url) else {
+        traceCheck = .idle
+        return
+      }
+      traceCheck =
+        accepted
+        ? .succeeded("The collector accepted a span named “freefall.test”.")
+        : .failed("Nothing accepted traces at \(url.absoluteString). Is the collector running?")
+    }
   }
 
   public func configurationChanged() {

@@ -128,6 +128,7 @@ struct ActivityFeedView: View {
       }
       .font(.callout)
       .foregroundStyle(.orange)
+      .task { await model.watchPermissions() }
     } else if let error = model.startError {
       HStack(alignment: .firstTextBaseline) {
         Label(error, systemImage: "exclamationmark.triangle.fill")

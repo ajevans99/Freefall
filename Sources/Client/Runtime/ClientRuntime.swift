@@ -30,6 +30,8 @@ public actor ClientRuntime {
     case notice(String)
     /// A confirm countdown started, or ended (`nil`) because it ran out, was answered or was cancelled.
     case confirm(Command.Confirm?)
+    /// The user took over (or said "no" to a confirm), so the task paused.
+    case intervention(InputScope)
   }
 
   /// Builds the monitor and starts it. Throws if input monitoring is not allowed.
@@ -124,6 +126,7 @@ public actor ClientRuntime {
   public func declineConfirm() async -> Bool {
     let armed = await runner?.isConfirmArmed ?? false
     engine.send(.userIntervened(.voice, at: now))
+    sink.yield(.intervention(.voice))
     await runner?.cancelAll()
     return armed
   }
@@ -205,7 +208,7 @@ public actor ClientRuntime {
         monitor?.setActive(false)
       }
 
-    case .parseError, .backendActive, .turnLatency, .commandLatency, .finished:
+    case .parseError, .backendActive, .turnLatency, .commandLatency, .finished, .trace:
       break
     }
   }
@@ -217,11 +220,13 @@ public actor ClientRuntime {
     case .intervention(let scope):
       // Tell the engine first so it pauses, then drop everything locally without waiting for it.
       engine.send(.userIntervened(scope, at: now))
+      sink.yield(.intervention(scope))
       await runner?.cancelAll()
     case .proceedConfirm:
       await runner?.proceedConfirm()
     case .declineConfirm:
       engine.send(.userIntervened(.keyboard, at: now))
+      sink.yield(.intervention(.keyboard))
       await runner?.cancelAll()
     }
   }

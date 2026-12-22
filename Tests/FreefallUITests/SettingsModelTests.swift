@@ -5,6 +5,7 @@ import DependenciesTestSupport
 import Foundation
 import FreefallUI
 import Synchronization
+import Telemetry
 import Testing
 
 struct KeychainFailure: Error {}
@@ -347,6 +348,9 @@ struct SettingsModelTests {
     #expect(settings.consentedHosts == ["openrouter.ai"])
     expectNoDifference(settings.voice, VoiceSettings())
     #expect(!settings.setupCompleted)
+    expectNoDifference(settings.diagnostics, DiagnosticsSettings())
+    let partial = try JSONDecoder().decode(DiagnosticsSettings.self, from: Data(#"{"keepsScreenshots":false}"#.utf8))
+    expectNoDifference(partial, DiagnosticsSettings(keepsScreenshots: false))
 
     let odd = #"{"voice":"  ","idleMinutes":500,"speechEagerness":"frantic","consent":"everything"}"#
     let voice = try JSONDecoder().decode(VoiceSettings.self, from: Data(odd.utf8))
@@ -369,6 +373,51 @@ struct SettingsModelTests {
       """
     let settings = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
     #expect(settings.model == loaded)
+  }
+
+  @Test(arguments: [
+    ("http://localhost:4318", "http://localhost:4318/v1/traces"),
+    ("http://192.168.1.20:4318/", "http://192.168.1.20:4318/v1/traces"),
+    ("https://otel.example.com/v1/traces", "https://otel.example.com/v1/traces"),
+    ("http://otel.example.com", nil),
+    ("localhost:4318", nil),
+  ])
+  func tracesGoOverHTTPSUnlessTheCollectorIsOnYourNetwork(endpoint: String, expected: String?) {
+    let url = try? DiagnosticsSettings(tracingEndpoint: endpoint).tracesURL.get()
+    #expect(url?.absoluteString == expected)
+  }
+
+  @Test func theTestTraceReportsWhetherTheCollectorAcceptedIt() async {
+    let accepts = Mutex(false)
+    let model = await withDependencies {
+      $0.telemetry = TelemetryClient(makePipeline: { _ in .discarding() }, sendTestTrace: { _ in accepts.withLock { $0 } })
+    } operation: {
+      await makeModel()
+    }
+    await withDependencies {
+      $0.telemetry = TelemetryClient(makePipeline: { _ in .discarding() }, sendTestTrace: { _ in accepts.withLock { $0 } })
+    } operation: {
+      model.diagnostics.tracingEndpoint = "http://otel.example.com"
+      await model.sendTestTraceButtonTapped()
+      #expect(model.traceCheck == .failed(DiagnosticsSettings.EndpointProblem.insecure(host: "otel.example.com").description))
+
+      model.diagnostics.tracingEndpoint = "http://localhost:4318"
+      await model.sendTestTraceButtonTapped()
+      guard case .failed(let message) = model.traceCheck else {
+        Issue.record("expected a failure, got \(model.traceCheck)")
+        return
+      }
+      #expect(message.contains("http://localhost:4318/v1/traces"))
+
+      accepts.withLock { $0 = true }
+      await model.sendTestTraceButtonTapped()
+      guard case .succeeded = model.traceCheck else {
+        Issue.record("expected success, got \(model.traceCheck)")
+        return
+      }
+      model.diagnosticsChanged(endpointChanged: true)
+      #expect(model.traceCheck == .idle)
+    }
   }
 
   @Test func voiceUsesTheOpenAIKeyWhicheverProviderDoesTheWork() async {

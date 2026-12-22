@@ -58,6 +58,7 @@ import Testing
     expectNoDifference(rig.log.results.map(\.id.rawValue), [1, 2, 3])
     expectNoDifference(rig.log.outcomes, [1: .completed, 2: .completed, 3: .completed])
     #expect(rig.log.results.allSatisfy { $0.executedAt == Date(timeIntervalSince1970: 5_000) })
+    #expect(rig.log.results.allSatisfy { $0.startedAt == Date(timeIntervalSince1970: 5_000) })
   }
 
   @Test func overlayCommandsGoToTheOverlayNotTheExecutor() async throws {
@@ -200,6 +201,9 @@ import Testing
     await rig.log.waitForResults(2)
     expectNoDifference(rig.log.outcomes, [1: .cancelled, 2: .cancelled])
     #expect(rig.executor.started.isEmpty)
+    // The wait had started; the click never did.
+    expectNoDifference(
+      rig.log.results.sorted { $0.id.rawValue < $1.id.rawValue }.map { $0.startedAt != nil }, [true, false])
   }
 
   @Test func cancellingInterruptsACommandThatIsInFlight() async throws {

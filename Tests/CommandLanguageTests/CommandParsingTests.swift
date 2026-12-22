@@ -196,3 +196,14 @@ import Testing
     #expect(try Command(parsing: "key enter").targetPoint == nil)
   }
 }
+
+@Suite struct CommandDiagnosticsTests {
+  @Test func typedTextNeverAppearsInTheRedactedLine() throws {
+    expectNoDifference(try Command(parsing: #"type "hunter2""#).redactedLine, #"type "…" (7 characters)"#)
+    expectNoDifference(
+      try Command(parsing: #"confirm "Sign in" 2000 : type "hunter2""#).redactedLine,
+      #"confirm "Sign in" 2000 : type "…" (7 characters)"#)
+    expectNoDifference(try Command(parsing: "click 5 6").redactedLine, "click 5 6")
+    expectNoDifference(try Command(parsing: #"confirm "Send" 2000 : key enter"#).kind, "confirm")
+  }
+}
