@@ -1,5 +1,6 @@
 import Backends
 import SwiftUI
+import Voice
 
 public struct SettingsView: View {
   @Bindable var settings: SettingsModel
@@ -73,12 +74,17 @@ public struct SettingsView: View {
         }
       }
 
+      voiceSection
+
       Section("Privacy") {
         if settings.consentedHosts.isEmpty {
           Text("Freefall asks before it first sends screenshots to a server that is not on this Mac.")
         } else {
           Text("Screenshots may be sent to: \(settings.consentedHosts.sorted().joined(separator: ", "))")
           Button("Ask again before sending screenshots") { settings.forgetConsentsButtonTapped() }
+        }
+        if settings.voice.consent != nil {
+          Button("Ask again before starting voice") { settings.forgetVoiceConsentButtonTapped() }
         }
       }
       .font(.callout)
@@ -91,9 +97,57 @@ public struct SettingsView: View {
     .onDisappear { settings.persist() }
   }
 
+  private var voiceSection: some View {
+    Section("Voice (GPT-Live)") {
+      Text(
+        "Press Talk to speak to Freefall. OpenAI's GPT-Live holds the conversation and hands the work to Freefall, which uses the provider above. About $0.05 a minute of conversation, $0.07 with screen video."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      if settings.voiceSharesProviderKey {
+        Text("Uses the OpenAI API key above.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      } else {
+        SecureField("OpenAI API key", text: $settings.voiceAPIKey, prompt: Text("Required for voice"))
+          .onSubmit { settings.persist() }
+      }
+      TextField("Voice", text: $settings.voice.voice, prompt: Text(LiveSessionConfiguration.defaultVoice))
+        .autocorrectionDisabled()
+      Picker("Speech detection", selection: $settings.voice.speechEagerness) {
+        Text("Default").tag(LiveSessionConfiguration.SpeechEagerness?.none)
+        Text("Patient").tag(LiveSessionConfiguration.SpeechEagerness?.some(.low))
+        Text("Balanced").tag(LiveSessionConfiguration.SpeechEagerness?.some(.medium))
+        Text("Quick").tag(LiveSessionConfiguration.SpeechEagerness?.some(.high))
+      }
+      Stepper(
+        "End after \(settings.voice.idleMinutes) quiet minute\(settings.voice.idleMinutes == 1 ? "" : "s")",
+        value: $settings.voice.idleMinutes, in: VoiceSettings.idleMinutesRange)
+      Toggle("Share my screen with GPT-Live", isOn: $settings.voice.sharesScreen)
+      Text(
+        "Off: GPT-Live hears you and gets short summaries of what Freefall does. On: it also sees a live video of your screen, so it can talk about what's there. Anything visible is sent, including private windows."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      HStack {
+        Button("Test voice") { Task { await settings.testVoiceButtonTapped() } }
+          .disabled(settings.voiceCheck == .testing)
+        if settings.voiceCheck == .testing {
+          ProgressView().controlSize(.small)
+        }
+      }
+      status(settings.voiceCheck)
+    }
+  }
+
   @ViewBuilder
   private var connectionStatus: some View {
-    switch settings.connection {
+    status(settings.connection)
+  }
+
+  @ViewBuilder
+  private func status(_ status: SettingsModel.ConnectionStatus) -> some View {
+    switch status {
     case .idle, .testing:
       EmptyView()
     case .succeeded(let message):

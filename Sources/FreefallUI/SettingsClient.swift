@@ -10,6 +10,7 @@ public struct AppSettings: Hashable, Sendable, Codable {
   public var reasoningEffort: ReasoningEffort?
   public var imageDetail: OpenAICompatibleConfiguration.ImageDetail?
   public var consentedHosts: Set<String>
+  public var voice: VoiceSettings
 
   public init(
     backend: BackendKind = .demo,
@@ -18,7 +19,8 @@ public struct AppSettings: Hashable, Sendable, Codable {
     model: String? = nil,
     reasoningEffort: ReasoningEffort? = nil,
     imageDetail: OpenAICompatibleConfiguration.ImageDetail? = nil,
-    consentedHosts: Set<String> = []
+    consentedHosts: Set<String> = [],
+    voice: VoiceSettings = VoiceSettings()
   ) {
     self.backend = backend
     self.preset = preset
@@ -27,6 +29,21 @@ public struct AppSettings: Hashable, Sendable, Codable {
     self.reasoningEffort = reasoningEffort
     self.imageDetail = imageDetail
     self.consentedHosts = consentedHosts
+    self.voice = voice
+  }
+
+  /// `voice` arrived in a later version, so settings saved before it still load.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    backend = try container.decode(BackendKind.self, forKey: .backend)
+    preset = try container.decode(ProviderPreset.self, forKey: .preset)
+    baseURL = try container.decode(String.self, forKey: .baseURL)
+    model = try container.decode(String.self, forKey: .model)
+    reasoningEffort = try container.decodeIfPresent(ReasoningEffort.self, forKey: .reasoningEffort)
+    imageDetail = try container.decodeIfPresent(
+      OpenAICompatibleConfiguration.ImageDetail.self, forKey: .imageDetail)
+    consentedHosts = try container.decode(Set<String>.self, forKey: .consentedHosts)
+    voice = (try? container.decodeIfPresent(VoiceSettings.self, forKey: .voice)) ?? VoiceSettings()
   }
 }
 

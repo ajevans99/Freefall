@@ -8,6 +8,10 @@ public struct LogEntry: Identifiable, Hashable, Sendable {
     case warning
     case error
     case timing
+    /// What the user said in a voice conversation.
+    case heard
+    /// What GPT-Live said.
+    case spoken
   }
 
   public var id: Int

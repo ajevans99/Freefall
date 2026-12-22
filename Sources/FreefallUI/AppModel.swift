@@ -6,25 +6,60 @@ import Dependencies
 import Engine
 import Foundation
 import Observation
+import Voice
 
 @MainActor
 @Observable
 public final class AppModel {
   public struct CloudConsent: Hashable, Identifiable, Sendable {
+    /// What to carry on with once the user agrees.
+    public enum Resume: Hashable, Sendable {
+      case run
+      case talk
+    }
+
     public var host: String
     public var providerName: String
+    public var resume: Resume
     public var id: String { host }
 
-    public init(host: String, providerName: String) {
+    public init(host: String, providerName: String, resume: Resume = .run) {
       self.host = host
       self.providerName = providerName
+      self.resume = resume
     }
+  }
+
+  /// Asked before the first voice conversation: what goes to OpenAI while voice is on.
+  public struct VoiceConsent: Hashable, Identifiable, Sendable {
+    public var sharesScreen: Bool
+    public var idleMinutes: Int
+    public var id: Bool { sharesScreen }
+
+    public init(sharesScreen: Bool, idleMinutes: Int) {
+      self.sharesScreen = sharesScreen
+      self.idleMinutes = idleMinutes
+    }
+  }
+
+  public enum VoiceState: Hashable, Sendable {
+    case off
+    case connecting
+    case on(muted: Bool)
   }
 
   public var prompt = ""
   public var dryRun = false
   public let settings = SettingsModel()
   public var pendingConsent: CloudConsent?
+  public var pendingVoiceConsent: VoiceConsent?
+  public private(set) var voice = VoiceState.off
+  /// GPT-Live seconds billed so far in the current (or last) conversation.
+  public private(set) var voiceSeconds: Int?
+  /// The conversation that is on streams the screen to GPT-Live.
+  public private(set) var voiceSharesScreen = false
+  /// The user asked to talk, so the microphone joins the permission checklist.
+  public private(set) var wantsVoice = false
   public private(set) var permissions: Permissions
   public private(set) var status = EngineStatus.idle
   public private(set) var log: [LogEntry] = []
@@ -43,12 +78,21 @@ public final class AppModel {
   @ObservationIgnored @Dependency(\.latencyLog) private var latencyLog
   @ObservationIgnored @Dependency(\.continuousClock) private var clock
   @ObservationIgnored @Dependency(\.date.now) private var now
+  @ObservationIgnored @Dependency(\.date) private var date
+  @ObservationIgnored @Dependency(\.voiceClient) private var voiceClient
 
   @ObservationIgnored private var runtime: ClientRuntime?
   @ObservationIgnored private var lingerTask: Task<Void, Never>?
   @ObservationIgnored private var nextLogID = 1
   @ObservationIgnored private var lastPreviewAt = Date.distantPast
   @ObservationIgnored private var consentedOnce: Set<String> = []
+  @ObservationIgnored private var voiceConsentedOnce = false
+  @ObservationIgnored private var conversation: VoiceConversation?
+  @ObservationIgnored private var voiceInbox: AsyncStream<VoiceTaskEvent>.Continuation?
+  @ObservationIgnored private var voiceLoop: Task<Void, Never>?
+  @ObservationIgnored private var voiceStartedAt: Date?
+  /// Transcript phrase → the log entry showing it, so a growing phrase updates in place.
+  @ObservationIgnored private var captions: [Int: Int] = [:]
 
   public init() {
     @Dependency(\.permissions) var client
@@ -56,7 +100,7 @@ public final class AppModel {
   }
 
   public var requiredPermissions: [PermissionKind] {
-    dryRun ? [.screenRecording] : PermissionKind.forTasks
+    taskPermissions + (wantsVoice ? [.microphone] : [])
   }
 
   public var missingPermissions: [PermissionKind] {
@@ -64,7 +108,13 @@ public final class AppModel {
   }
 
   public var canRun: Bool {
-    missingPermissions.isEmpty && !trimmedPrompt.isEmpty
+    taskPermissions.allSatisfy(isGranted) && !trimmedPrompt.isEmpty
+  }
+
+  public var isVoiceOn: Bool { voice != .off }
+
+  private var taskPermissions: [PermissionKind] {
+    dryRun ? [.screenRecording] : PermissionKind.forTasks
   }
 
   public var isTaskRunning: Bool {
@@ -133,9 +183,18 @@ public final class AppModel {
       send(text, to: runtime)
       return
     }
-    guard missingPermissions.isEmpty else {
-      startError = "Grant \(missingPermissions.map(\.title).joined(separator: ", ")) first."
-      return
+    guard let runtime = await startRuntime(then: .run) else { return }
+    send(text, to: runtime)
+    await consume(runtime)
+  }
+
+  /// Checks permissions and screenshot consent, then starts a runtime. `nil` if something is in the
+  /// way: an error (in `startError`) or a consent dialog that is now showing.
+  private func startRuntime(then resume: CloudConsent.Resume) async -> ClientRuntime? {
+    let missing = taskPermissions.filter { !isGranted($0) }
+    guard missing.isEmpty else {
+      startError = "Grant \(missing.map(\.title).joined(separator: ", ")) first."
+      return nil
     }
 
     var provider: OpenAICompatibleConfiguration?
@@ -143,16 +202,16 @@ public final class AppModel {
       settings.persist()
       guard let configuration = settings.configuration else {
         startError = settings.validationMessage
-        return
+        return nil
       }
       if configuration.isRemote {
         guard let host = configuration.host else {
           startError = "The server address has no host name."
-          return
+          return nil
         }
         if !settings.hasConsent(for: host), !consentedOnce.contains(host) {
-          pendingConsent = CloudConsent(host: host, providerName: configuration.name)
-          return
+          pendingConsent = CloudConsent(host: host, providerName: configuration.name, resume: resume)
+          return nil
         }
       }
       provider = configuration
@@ -167,15 +226,14 @@ public final class AppModel {
       try await runtime.start()
     } catch {
       startError = error.localizedDescription
-      return
+      return nil
     }
     self.runtime = runtime
     isSessionActive = true
     status = .idle
     latency.removeAll()
     latencyLogURL = nil
-    send(text, to: runtime)
-    await consume(runtime)
+    return runtime
   }
 
   public func consentButtonTapped(_ consent: CloudConsent, remember: Bool) async {
@@ -185,12 +243,219 @@ public final class AppModel {
     } else {
       consentedOnce.insert(consent.host)
     }
-    await runButtonTapped()
+    switch consent.resume {
+    case .run: await runButtonTapped()
+    case .talk: await talkButtonTapped()
+    }
     consentedOnce.remove(consent.host)
   }
 
   public func consentDeclined() {
+    if pendingConsent?.resume == .talk { voiceDropped() }
     pendingConsent = nil
+  }
+
+  // MARK: - Voice
+
+  /// Starts a voice conversation with GPT-Live and returns when it ends. Freefall's runtime does the
+  /// work: the one already running, or a new one kept alive for as long as voice is on.
+  public func talkButtonTapped() async {
+    guard voice == .off else { return }
+    wantsVoice = true
+    startError = nil
+    settings.persist()
+    guard let apiKey = settings.trimmedVoiceAPIKey else {
+      startError = "Add your OpenAI API key in Settings to talk to Freefall."
+      return
+    }
+    if !permissions.microphone {
+      permissionsClient.request(.microphone)
+      refreshPermissions()
+    }
+    guard missingPermissions.isEmpty else {
+      startError = "Grant \(missingPermissions.map(\.title).joined(separator: ", ")) first."
+      return
+    }
+    if !settings.voice.hasConsent, !voiceConsentedOnce {
+      pendingVoiceConsent = VoiceConsent(
+        sharesScreen: settings.voice.sharesScreen, idleMinutes: settings.voice.idleMinutes)
+      return
+    }
+
+    let runtime: ClientRuntime
+    var runtimeTask: Task<Void, Never>?
+    if let existing = self.runtime {
+      runtime = existing
+    } else {
+      guard let started = await startRuntime(then: .talk) else { return }
+      runtime = started
+      runtimeTask = Task { await self.consume(started) }
+    }
+
+    voice = .connecting
+    voiceSeconds = nil
+    let sharesScreen = settings.voice.sharesScreen
+    let session = LiveSession(
+      transport: voiceClient.makeTransport(apiKey, sharesScreen),
+      configuration: LiveSessionConfiguration(
+        instructions: VoiceInstructions.text(sharesScreen: sharesScreen), voice: settings.voice.voice,
+        speechEagerness: settings.voice.speechEagerness),
+      clock: clock)
+    let date = self.date
+    let conversation = VoiceConversation(
+      session: session, control: voiceControl(for: runtime),
+      configuration: VoiceConfiguration(
+        idleTimeout: .seconds(60 * settings.voice.idleMinutes), sharesScreen: sharesScreen),
+      clock: clock, now: { date.now })
+    let (inbox, inboxContinuation) = AsyncStream<VoiceTaskEvent>.makeStream()
+    self.conversation = conversation
+    voiceInbox = inboxContinuation
+    voiceSharesScreen = sharesScreen
+    // One task feeds the conversation so it sees the runtime's events in order.
+    let forwarder = Task {
+      for await event in inbox { await conversation.handle(event) }
+    }
+
+    do {
+      try await conversation.start()
+    } catch {
+      forwarder.cancel()
+      voiceDropped()
+      startError = error.localizedDescription
+      if let runtime = self.runtime, !isTaskRunning { await runtime.shutdown() }
+      await runtimeTask?.value
+      return
+    }
+
+    voice = .on(muted: false)
+    voiceStartedAt = now
+    append(.status, "Voice is on. Talk to Freefall.")
+    let loop = Task {
+      for await event in conversation.events { handle(event) }
+      forwarder.cancel()
+      voiceEnded()
+    }
+    voiceLoop = loop
+    await loop.value
+    await runtimeTask?.value
+  }
+
+  public func voiceConsentButtonTapped(remember: Bool) async {
+    pendingVoiceConsent = nil
+    if remember {
+      settings.recordVoiceConsent()
+    } else {
+      voiceConsentedOnce = true
+    }
+    await talkButtonTapped()
+  }
+
+  public func voiceConsentDeclined() {
+    pendingVoiceConsent = nil
+    voiceDropped()
+  }
+
+  public func endVoiceButtonTapped() async {
+    await conversation?.end()
+  }
+
+  public func muteButtonTapped() async {
+    guard case .on(let muted) = voice else { return }
+    await conversation?.setMuted(!muted)
+  }
+
+  private func voiceControl(for runtime: ClientRuntime) -> VoiceTaskControl {
+    VoiceTaskControl(
+      send: { text in runtime.send(text) },
+      proceedConfirm: { await runtime.proceedConfirm() },
+      declineConfirm: { await runtime.declineConfirm() },
+      stop: { await runtime.stop() })
+  }
+
+  private func handle(_ event: VoiceEvent) {
+    switch event {
+    case .listening, .delegated:
+      break
+    case .phrase(let phrase):
+      caption(phrase)
+    case .heard(let intent):
+      switch intent {
+      case .stop: append(.status, "Heard “stop”: stopping")
+      case .affirm: append(.status, "Heard “yes”: going ahead now")
+      case .decline: append(.status, "Heard “no”: cancelled")
+      }
+    case .muted(let muted):
+      voice = .on(muted: muted)
+    case .usage(let seconds):
+      voiceSeconds = seconds
+    case .latency(let record):
+      latency.record(record)
+    case .problem(let message):
+      append(.warning, "GPT-Live: \(message)")
+    case .ended(let ending):
+      voiceSeconds = ending.summary.usageSeconds ?? voiceSeconds
+      latency.record(
+        VoiceSessionRecord(
+          startedAt: voiceStartedAt ?? now, endedAt: now, usageSeconds: ending.summary.usageSeconds,
+          confirmed: ending.summary.confirmed, reason: Self.reason(ending.reason)))
+      append(.status, Self.describe(ending, idleMinutes: settings.voice.idleMinutes))
+    }
+  }
+
+  private func caption(_ phrase: ConversationLedger.Phrase) {
+    let text = phrase.trimmedText
+    guard !text.isEmpty else { return }
+    let kind: LogEntry.Kind = phrase.speaker == .user ? .heard : .spoken
+    if let id = captions[phrase.id], let index = log.firstIndex(where: { $0.id == id }) {
+      log[index].text = text
+    } else {
+      captions[phrase.id] = append(kind, text)
+    }
+  }
+
+  /// Voice is over: let the runtime go unless a task is still running, which then ends as usual.
+  private func voiceEnded() {
+    voiceDropped()
+    if let runtime, !isTaskRunning {
+      scheduleShutdown(of: runtime, after: .zero)
+    }
+  }
+
+  private func voiceDropped() {
+    voiceInbox?.finish()
+    voiceInbox = nil
+    conversation = nil
+    voiceLoop = nil
+    voiceStartedAt = nil
+    captions = [:]
+    voice = .off
+    voiceSharesScreen = false
+    wantsVoice = false
+    voiceConsentedOnce = false
+  }
+
+  private static func reason(_ reason: VoiceEnding.Reason) -> String {
+    switch reason {
+    case .userEnded: return "ended"
+    case .idle: return "idle"
+    case .closed(let closeReason): return closeReason.rawValue
+    }
+  }
+
+  private static func describe(_ ending: VoiceEnding, idleMinutes: Int) -> String {
+    var text =
+      switch ending.reason {
+      case .userEnded: "Voice ended"
+      case .idle: "Voice ended after \(idleMinutes) quiet minute\(idleMinutes == 1 ? "" : "s")"
+      case .closed(.expired): "GPT-Live ended the conversation: it reached its time limit"
+      case .closed(.content): "GPT-Live ended the conversation for safety reasons"
+      case .closed(.connectionLost): "The connection to GPT-Live was lost"
+      case .closed(let reason): "GPT-Live ended the conversation (\(reason.rawValue))"
+      }
+    if let seconds = ending.summary.usageSeconds {
+      text += " · \(seconds) s billed" + (ending.summary.confirmed ? "" : " (not final)")
+    }
+    return text
   }
 
   public func showLatencyLogsButtonTapped() {
@@ -202,6 +467,7 @@ public final class AppModel {
   }
 
   public func endSessionButtonTapped() async {
+    await conversation?.end()
     await runtime?.shutdown()
   }
 
@@ -217,13 +483,14 @@ public final class AppModel {
     prompt.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  private func isGranted(_ kind: PermissionKind) -> Bool {
+  func isGranted(_ kind: PermissionKind) -> Bool {
     permissions.isGranted(kind)
   }
 
   private func send(_ text: String, to runtime: ClientRuntime) {
     append(.user, text)
     runtime.send(text)
+    voiceInbox?.yield(.typed(text))
     prompt = ""
   }
 
@@ -231,15 +498,21 @@ public final class AppModel {
     for await event in runtime.events {
       handle(event, runtime: runtime)
     }
-    saveLatencyLog()
     lingerTask?.cancel()
     lingerTask = nil
     self.runtime = nil
+    // Voice can't outlive the runtime that does its work. Wait for its last events so they are saved.
+    if let conversation {
+      await conversation.end()
+      await voiceLoop?.value
+    }
+    saveLatencyLog()
     isSessionActive = false
     activeBackend = nil
   }
 
   private func handle(_ event: ClientRuntime.Event, runtime: ClientRuntime) {
+    forwardToVoice(event)
     switch event {
     case .engine(let event):
       handle(event, runtime: runtime)
@@ -285,6 +558,20 @@ public final class AppModel {
     }
   }
 
+  private func forwardToVoice(_ event: ClientRuntime.Event) {
+    guard let voiceInbox else { return }
+    switch event {
+    case .engine(let event):
+      voiceInbox.yield(.engine(event))
+    case .confirm(let confirm):
+      voiceInbox.yield(confirm.map { .confirmArmed(label: $0.label, milliseconds: $0.milliseconds) } ?? .confirmEnded)
+    case .frame(let frame):
+      if voiceSharesScreen { voiceInbox.yield(.frame(frame)) }
+    case .commandResult, .notice:
+      break
+    }
+  }
+
   private func saveLatencyLog() {
     guard !latency.isEmpty else { return }
     let stamp = now.formatted(
@@ -303,16 +590,18 @@ public final class AppModel {
     status = new
     lingerTask?.cancel()
     lingerTask = nil
+    // While voice is on the runtime stays up for the next spoken request.
+    let keepsRuntime = voice != .off
     switch new {
     case .finished(let message):
       append(.status, message.map { "Done: \($0)" } ?? "Done")
-      scheduleShutdown(of: runtime, after: overlay.model.isEmpty ? .zero : .seconds(4))
+      if !keepsRuntime { scheduleShutdown(of: runtime, after: overlay.model.isEmpty ? .zero : .seconds(4)) }
     case .stopped:
       append(.status, "Stopped")
-      scheduleShutdown(of: runtime, after: .zero)
+      if !keepsRuntime { scheduleShutdown(of: runtime, after: .zero) }
     case .failed(let message):
       append(.error, message)
-      scheduleShutdown(of: runtime, after: .zero)
+      if !keepsRuntime { scheduleShutdown(of: runtime, after: .zero) }
     case .paused:
       append(.status, statusText)
     case .idle, .waitingForScreen, .thinking, .acting, .settling:
@@ -335,10 +624,13 @@ public final class AppModel {
     preview = frame.cgImage
   }
 
-  private func append(_ kind: LogEntry.Kind, _ text: String) {
-    log.append(LogEntry(id: nextLogID, kind: kind, text: text))
+  @discardableResult
+  private func append(_ kind: LogEntry.Kind, _ text: String) -> Int {
+    let id = nextLogID
+    log.append(LogEntry(id: id, kind: kind, text: text))
     nextLogID += 1
     if log.count > 400 { log.removeFirst(log.count - 400) }
+    return id
   }
 
   private static func milliseconds(_ seconds: TimeInterval) -> String {

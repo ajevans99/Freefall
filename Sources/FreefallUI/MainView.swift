@@ -14,6 +14,9 @@ public struct MainView: View {
       if model.sendsScreenshotsOffDevice {
         cloudBanner
       }
+      if model.isVoiceOn {
+        voiceBanner
+      }
       if !model.missingPermissions.isEmpty {
         PermissionsView(model: model)
       }
@@ -50,7 +53,7 @@ public struct MainView: View {
       Button("Only for this session") {
         Task { await model.consentButtonTapped(consent, remember: false) }
       }
-      Button("Cancel", role: .cancel) {}
+      Button("Cancel", role: .cancel) { model.consentDeclined() }
     } message: { consent in
       Text(
         "While a task runs, Freefall sends screenshots of your display, and what you ask it to do, to \(consent.host) using your \(consent.providerName) API key. Screenshots can show anything visible on screen, including private windows. Nothing is sent when no task is running."
@@ -86,6 +89,19 @@ public struct MainView: View {
     .background(.orange.opacity(0.18), in: .rect(cornerRadius: 10))
   }
 
+  private var voiceBanner: some View {
+    let screen = model.voiceSharesScreen ? " So does a live video of your screen." : ""
+    let billed = model.voiceSeconds.map { " \($0) s so far." } ?? ""
+    return Label(
+      "Voice is on: your microphone audio goes to OpenAI (GPT-Live).\(screen)\(billed)",
+      systemImage: model.voice == .on(muted: true) ? "mic.slash" : "waveform"
+    )
+    .font(.callout)
+    .padding(10)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(.blue.opacity(0.15), in: .rect(cornerRadius: 10))
+  }
+
   private var setup: some View {
     VStack(alignment: .leading, spacing: 8) {
       BackendPickerView(settings: model.settings)
@@ -105,11 +121,58 @@ public struct MainView: View {
       }
       .keyboardShortcut(.defaultAction)
       .disabled(!model.canRun)
+      voiceControls
       if model.isSessionActive {
         Button("Stop", role: .destructive) { Task { await model.stopButtonTapped() } }
         Button("End session") { Task { await model.endSessionButtonTapped() } }
       }
     }
+    .confirmationDialog(
+      "Talk to Freefall through OpenAI?",
+      isPresented: $model.pendingVoiceConsent.isPresented,
+      presenting: model.pendingVoiceConsent
+    ) { _ in
+      Button("Start voice") { Task { await model.voiceConsentButtonTapped(remember: true) } }
+      Button("Only this time") { Task { await model.voiceConsentButtonTapped(remember: false) } }
+      Button("Cancel", role: .cancel) { model.voiceConsentDeclined() }
+    } message: { consent in
+      Text(Self.voiceConsentMessage(consent))
+    }
+  }
+
+  @ViewBuilder
+  private var voiceControls: some View {
+    switch model.voice {
+    case .off:
+      Button {
+        Task { await model.talkButtonTapped() }
+      } label: {
+        Label("Talk", systemImage: "mic")
+      }
+      .help("Talk to Freefall. GPT-Live listens and answers; Freefall does the work.")
+    case .connecting:
+      ProgressView().controlSize(.small)
+      Text("Connecting…").foregroundStyle(.secondary)
+    case .on(let muted):
+      Button {
+        Task { await model.muteButtonTapped() }
+      } label: {
+        Label(muted ? "Unmute" : "Mute", systemImage: muted ? "mic.slash.fill" : "mic.fill")
+      }
+      Button("End voice") { Task { await model.endVoiceButtonTapped() } }
+    }
+  }
+
+  static func voiceConsentMessage(_ consent: AppModel.VoiceConsent) -> String {
+    var text =
+      "While voice is on, Freefall streams your microphone audio to OpenAI's GPT-Live using your OpenAI API key, along with what you type and short summaries of what Freefall is doing."
+    if consent.sharesScreen {
+      text +=
+        " It also streams a live video of your screen, which can show anything visible, including private windows."
+    }
+    text +=
+      " Freefall's own model still gets the screenshots it needs, as before. Voice ends when you press End voice, or after \(consent.idleMinutes) quiet minute\(consent.idleMinutes == 1 ? "" : "s")."
+    return text
   }
 
   private var previewPane: some View {
@@ -132,11 +195,18 @@ public struct MainView: View {
   private var logPane: some View {
     ScrollViewReader { proxy in
       List(model.log) { entry in
-        Text(entry.text)
-          .font(.system(.callout, design: .monospaced))
-          .foregroundStyle(color(for: entry.kind))
-          .textSelection(.enabled)
-          .id(entry.id)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          if let symbol = symbol(for: entry.kind) {
+            Image(systemName: symbol)
+              .foregroundStyle(color(for: entry.kind))
+              .accessibilityLabel(entry.kind == .heard ? "You said" : "GPT-Live said")
+          }
+          Text(entry.text)
+            .font(isSpeech(entry.kind) ? .callout : .system(.callout, design: .monospaced))
+            .foregroundStyle(color(for: entry.kind))
+            .textSelection(.enabled)
+        }
+        .id(entry.id)
       }
       .onChange(of: model.log.last?.id) { _, id in
         if let id { proxy.scrollTo(id, anchor: .bottom) }
@@ -197,6 +267,20 @@ public struct MainView: View {
     case .warning: return .orange
     case .error: return .red
     case .timing: return .purple
+    case .heard: return .accentColor
+    case .spoken: return .teal
     }
+  }
+
+  private func symbol(for kind: LogEntry.Kind) -> String? {
+    switch kind {
+    case .heard: return "mic"
+    case .spoken: return "waveform"
+    case .user, .status, .command, .warning, .error, .timing: return nil
+    }
+  }
+
+  private func isSpeech(_ kind: LogEntry.Kind) -> Bool {
+    kind == .heard || kind == .spoken
   }
 }

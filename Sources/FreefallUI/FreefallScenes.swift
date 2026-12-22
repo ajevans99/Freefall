@@ -9,6 +9,7 @@ struct MenuBarLabel: View {
   }
 
   private var symbol: String {
+    if model.isVoiceOn { return "waveform" }
     if model.isSessionActive && model.sendsScreenshotsOffDevice { return "icloud.and.arrow.up.fill" }
     return model.isTaskRunning ? "arrow.down.circle.fill" : "arrow.down.circle"
   }
@@ -23,6 +24,9 @@ struct MenuBarContent: View {
     Divider()
     Button("Stop") { Task { await model.stopButtonTapped() } }
       .disabled(!model.isSessionActive)
+    if model.isVoiceOn {
+      Button("End voice") { Task { await model.endVoiceButtonTapped() } }
+    }
     Button("Show Freefall") {
       openWindow(id: "main")
       NSApplication.shared.activate()

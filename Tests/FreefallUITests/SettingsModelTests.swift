@@ -336,6 +336,92 @@ struct SettingsModelTests {
     #expect(keychain.values["openAI"] == "sk-typed")
   }
 
+  @Test func settingsSavedBeforeVoiceExistedStillLoad() throws {
+    let saved = """
+      {"backend":"openAICompatible","preset":"openRouter","baseURL":"https://openrouter.ai/api/v1",\
+      "model":"openai/gpt-6-luna","consentedHosts":["openrouter.ai"]}
+      """
+    let settings = try JSONDecoder().decode(AppSettings.self, from: Data(saved.utf8))
+    #expect(settings.preset == .openRouter)
+    #expect(settings.consentedHosts == ["openrouter.ai"])
+    expectNoDifference(settings.voice, VoiceSettings())
+
+    let odd = #"{"voice":"  ","idleMinutes":500,"speechEagerness":"frantic","consent":"everything"}"#
+    let voice = try JSONDecoder().decode(VoiceSettings.self, from: Data(odd.utf8))
+    expectNoDifference(voice, VoiceSettings(idleMinutes: 30))
+  }
+
+  @Test func voiceUsesTheOpenAIKeyWhicheverProviderDoesTheWork() async {
+    let keychain = KeychainSpy(["openAI": "sk-openai", "openRouter": "sk-or"])
+    let model = await makeModel(settings: AppSettings(preset: .openAI), keychain: keychain)
+    #expect(model.voiceSharesProviderKey)
+    #expect(model.voiceAPIKey == "sk-openai")
+
+    model.preset = .openRouter
+    model.presetChanged()
+    #expect(!model.voiceSharesProviderKey)
+    #expect(model.apiKey == "sk-or")
+    #expect(model.voiceAPIKey == "sk-openai")
+
+    model.voiceAPIKey = " sk-voice "
+    model.persist()
+    #expect(keychain.values["openAI"] == "sk-voice")
+    #expect(keychain.values["openRouter"] == "sk-or")
+
+    model.preset = .openAI
+    model.presetChanged()
+    #expect(model.apiKey == "sk-voice")
+    #expect(model.voiceAPIKey == "sk-voice")
+  }
+
+  @Test func agreeingToVoiceWithoutTheScreenDoesNotCoverSharingIt() async {
+    let store = SettingsStore()
+    let model = await makeModel(store: store)
+    #expect(!model.voice.hasConsent)
+
+    model.recordVoiceConsent()
+    #expect(store.current.voice.consent == .audio)
+    #expect(model.voice.hasConsent)
+
+    model.voice.sharesScreen = true
+    #expect(!model.voice.hasConsent)
+    model.recordVoiceConsent()
+    #expect(store.current.voice.consent == .audioAndScreen)
+
+    model.forgetVoiceConsentButtonTapped()
+    #expect(store.current.voice.consent == nil)
+  }
+
+  @Test func theVoiceTestNeedsAKeyAndReportsHowFastGPTLiveAnswered() async {
+    let checked = Mutex<[String]>([])
+    let model = withDependencies {
+      $0.settingsClient = SettingsStore().client
+      $0.keychain = KeychainSpy().client
+      $0.voiceClient = VoiceClient(
+        makeTransport: { _, _ in fatalError("unused") },
+        check: { key in
+          checked.withLock { $0.append(key) }
+          return 1.62
+        })
+    } operation: {
+      SettingsModel()
+    }
+    await model.task()
+
+    await model.testVoiceButtonTapped()
+    expectNoDifference(model.voiceCheck, .failed("Add your OpenAI API key first."))
+
+    model.voiceAPIKey = "sk-1"
+    #expect(model.voiceCheck == .idle)
+    await model.testVoiceButtonTapped()
+    guard case .succeeded(let message) = model.voiceCheck else {
+      Issue.record("Expected success, got \(model.voiceCheck)")
+      return
+    }
+    #expect(message.contains("1.6 s"))
+    #expect(checked.withLock { $0 } == ["sk-1"])
+  }
+
   @Test(.enabled(if: ProcessInfo.processInfo.environment["CI"] == nil, "Uses the login keychain"))
   func theSystemKeychainRoundTrips() throws {
     let keychain = KeychainClient.system(service: "io.github.ajevans99.Freefall.tests.\(UUID().uuidString)")

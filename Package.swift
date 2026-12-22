@@ -68,6 +68,7 @@ let package = Package(
         "FreefallUI",
         "Voice",
         "VoiceWebRTC",
+        .product(name: "Dependencies", package: "swift-dependencies"),
       ],
       linkerSettings: [
         // LiveKitWebRTC.framework sits next to the binary in a build folder (`swift run`) and in
@@ -148,6 +149,7 @@ let package = Package(
       name: "FreefallUITests",
       dependencies: [
         "FreefallUI",
+        "Voice",
         .product(name: "Clocks", package: "swift-clocks"),
         .product(name: "CustomDump", package: "swift-custom-dump"),
         .product(name: "DependenciesTestSupport", package: "swift-dependencies"),
