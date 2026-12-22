@@ -12,7 +12,7 @@ import Testing
 /// For OpenAI, read the key from the Keychain so it never appears in the shell history:
 ///
 ///     FREEFALL_LIVE_API_KEY="$(security find-generic-password -s <item> -w)" \
-///       FREEFALL_LIVE_BASE_URL=https://api.openai.com/v1 FREEFALL_LIVE_MODEL=gpt-6-luna \
+///       FREEFALL_LIVE_BASE_URL=https://api.openai.com/v1 FREEFALL_LIVE_MODEL=gpt-6.1-terra \
 ///       swift test --filter LiveServerTests
 ///
 /// `FREEFALL_LIVE_API_KEY` is optional and `FREEFALL_LIVE_REASONING_EFFORT` sets the effort. A

@@ -80,8 +80,8 @@ public struct SettingsView: View {
     Section("Advanced") {
       Picker("Reasoning effort", selection: settings.reasoningEffort) {
         Text("Model default").tag(ReasoningEffort?.none)
-        ForEach(ReasoningEffort.allCases) { effort in
-          Text(effort.rawValue.capitalized).tag(ReasoningEffort?.some(effort))
+        ForEach(ReasoningEffort.offered(selected: self.settings.reasoningEffort)) { effort in
+          Text(effort.title).tag(ReasoningEffort?.some(effort))
         }
       }
       Picker("Image detail", selection: settings.imageDetail) {

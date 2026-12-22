@@ -93,7 +93,7 @@ struct SettingsModelTests {
     let configuration = try #require(model.configuration)
     #expect(configuration.name == "OpenAI")
     #expect(configuration.endpoint.absoluteString == "https://api.openai.com/v1/chat/completions")
-    #expect(configuration.model == "gpt-6-luna")
+    #expect(configuration.model == "gpt-6.1-terra")
     #expect(configuration.apiKey == "sk-1234")
     #expect(configuration.tokenLimitField == .maxCompletionTokens)
     #expect(configuration.reasoningEffort == "minimal")
@@ -161,7 +161,7 @@ struct SettingsModelTests {
     #expect(keychain.values["openAI"] == "sk-openai-new")
     #expect(model.apiKey == "sk-or")
     #expect(model.baseURL == "https://openrouter.ai/api/v1")
-    #expect(model.model == "openai/gpt-6-luna")
+    #expect(model.model == "openai/gpt-6.1-terra")
     #expect(store.current.preset == .openRouter)
   }
 
@@ -343,6 +343,7 @@ struct SettingsModelTests {
       """
     let settings = try JSONDecoder().decode(AppSettings.self, from: Data(saved.utf8))
     #expect(settings.preset == .openRouter)
+    #expect(settings.model == "openai/gpt-6.1-terra")
     #expect(settings.consentedHosts == ["openrouter.ai"])
     expectNoDifference(settings.voice, VoiceSettings())
     #expect(!settings.setupCompleted)
@@ -350,6 +351,24 @@ struct SettingsModelTests {
     let odd = #"{"voice":"  ","idleMinutes":500,"speechEagerness":"frantic","consent":"everything"}"#
     let voice = try JSONDecoder().decode(VoiceSettings.self, from: Data(odd.utf8))
     expectNoDifference(voice, VoiceSettings(idleMinutes: 30))
+  }
+
+  @Test(arguments: [
+    ("openAI", "https://api.openai.com/v1", "gpt-6-luna", "gpt-6.1-terra"),
+    ("openAI", "https://api.openai.com/v1", "gpt-4.1-mini", "gpt-6.1-terra"),
+    ("openAI", "https://api.openai.com/v1", "gpt-5.6-terra", "gpt-5.6-terra"),
+    ("openAI", "https://example.azure.com/v1", "gpt-6-luna", "gpt-6-luna"),
+    ("ollama", "http://localhost:11434/v1", "gpt-6-luna", "gpt-6-luna"),
+  ])
+  func aSavedFormerDefaultModelMovesToTheNewDefault(
+    preset: String, baseURL: String, saved: String, loaded: String
+  ) throws {
+    let json = """
+      {"backend":"openAICompatible","preset":"\(preset)","baseURL":"\(baseURL)",\
+      "model":"\(saved)","consentedHosts":[]}
+      """
+    let settings = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+    #expect(settings.model == loaded)
   }
 
   @Test func voiceUsesTheOpenAIKeyWhicheverProviderDoesTheWork() async {

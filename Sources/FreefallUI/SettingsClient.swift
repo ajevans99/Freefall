@@ -37,12 +37,16 @@ public struct AppSettings: Hashable, Sendable, Codable {
   }
 
   /// `voice` and `setupCompleted` arrived in later versions, so settings saved before them still load.
+  /// A model that was the preset's default when it was saved becomes today's default.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     backend = try container.decode(BackendKind.self, forKey: .backend)
     preset = try container.decode(ProviderPreset.self, forKey: .preset)
     baseURL = try container.decode(String.self, forKey: .baseURL)
-    model = try container.decode(String.self, forKey: .model)
+    let savedModel = try container.decode(String.self, forKey: .model)
+    let keptTheDefault =
+      baseURL == preset.defaultBaseURL && preset.formerDefaultModels.contains(savedModel)
+    model = keptTheDefault ? preset.defaultModel : savedModel
     reasoningEffort = try container.decodeIfPresent(ReasoningEffort.self, forKey: .reasoningEffort)
     imageDetail = try container.decodeIfPresent(
       OpenAICompatibleConfiguration.ImageDetail.self, forKey: .imageDetail)
