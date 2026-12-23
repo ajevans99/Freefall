@@ -268,7 +268,7 @@ public actor VoiceConversation {
       }
 
     case .cancelPending, .captureZoom, .parseError, .backendActive, .turnLatency, .commandLatency, .finished,
-      .trace:
+      .screenWanted, .trace:
       break
     }
   }

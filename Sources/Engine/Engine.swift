@@ -88,6 +88,8 @@ public actor Engine {
   private var pendingNotes: [String] = []
   private var awaitingScreen = false
   private var deferredUserText: String?
+  /// `false` while capture is paused between tasks; screenshots still in flight are ignored.
+  private var screenWanted = true
 
   public init(configuration: EngineConfiguration = EngineConfiguration()) {
     let (events, sink) = AsyncStream.makeStream(of: EngineEvent.self)
@@ -181,13 +183,42 @@ public actor Engine {
       stepsInTask = 0
       emit(.cancelPending)
       setStatus(.stopped)
+
+    case .pauseScreen:
+      guard screenWanted, turn == nil, settle == nil, !awaitingScreen else { return }
+      screenWanted = false
+      latestScreen = nil
+      emit(.screenWanted(false))
+
+    case .resumeScreen:
+      wantScreen()
+
+    case .captureFailed(let message):
+      cancelActiveTurn(.stopped)
+      awaitingScreen = false
+      deferredUserText = nil
+      stepsInTask = 0
+      emit(.cancelPending)
+      latestScreen = nil
+      if screenWanted {
+        screenWanted = false
+        emit(.screenWanted(false))
+      }
+      setStatus(.failed(message))
     }
+  }
+
+  private func wantScreen() {
+    guard !screenWanted else { return }
+    screenWanted = true
+    emit(.screenWanted(true))
   }
 
   private func handle(frame: Frame) {
     guard frame.isValid else { return }
     switch frame.kind {
     case .screen:
+      guard screenWanted else { return }
       latestScreen = frame
       let changed = selector.observe(frame)
       if awaitingScreen {
@@ -292,6 +323,7 @@ public actor Engine {
       let combined = [deferredUserText, userText].compactMap { $0 }.joined(separator: "\n")
       deferredUserText = combined.isEmpty ? nil : combined
       setStatus(.waitingForScreen)
+      wantScreen()
       return
     }
 

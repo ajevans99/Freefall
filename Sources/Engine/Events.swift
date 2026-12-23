@@ -71,6 +71,14 @@ public enum ClientEvent: Hashable, Sendable, Codable {
   case userIntervened(InputScope, at: Date)
   /// Abort everything immediately.
   case stop
+  /// Ask to stop capturing between tasks. Ignored while a task is running. Otherwise the engine
+  /// forgets its last screenshot, keeps the conversation and answers `screenWanted(false)`.
+  case pauseScreen
+  /// Capture again even without a task, for example so a voice conversation can see the screen.
+  case resumeScreen
+  /// Capture couldn't start, or stopped by itself. Fails the running task, if any, and leaves
+  /// capture off until the next message asks for it again.
+  case captureFailed(String)
 }
 
 public enum EngineStatus: Hashable, Sendable, Codable {
@@ -258,6 +266,9 @@ public enum EngineEvent: Hashable, Sendable, Codable {
   case commandLatency(CommandLatency)
   /// The task ended with `done`.
   case finished(message: String?)
+  /// Start (`true`) or stop (`false`) capturing the screen. Capture pauses between tasks when the
+  /// client asks with `pauseScreen`, and resumes as soon as a message needs a fresh screenshot.
+  case screenWanted(Bool)
   /// Diagnostics: why the engine did what it did.
   case trace(EngineTrace)
 }

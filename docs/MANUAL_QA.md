@@ -35,14 +35,17 @@ Tip: macOS ties permissions to the app's code signature. With the default ad-hoc
 - [ ] The feed grows upward and shows steps in words ("Clicked ×2", "Typed “hello”", "Pressed ⌘S"), a "Thinking…" row while the model works, then a Done/Stopped/Failed card. Long sessions scroll inside the feed.
 - [ ] Move the mouse during a task: it doesn't pause. The bar takes clicks while you move (try **Stop**), the feed says "Waiting while you use the mouse…" while an action is held, and Freefall carries on about a second after you stop. Clicking elsewhere pauses the task, and the bar then takes clicks (End session, typing a follow-up).
 - [ ] A few seconds after a task ends or pauses, the feed folds to one line (“request” · N steps) above how it ended. Pointing at the bar opens it again, and it folds again a few seconds after the pointer leaves. It stays open while a task runs.
-- [ ] The model chip switches between the demo and your provider, toggles Dry run (a yellow badge), and opens Model Settings. It is disabled during a session and shows an orange cloud for cloud providers.
+- [ ] The model chip switches between the demo and your provider, toggles Dry run (a yellow badge), and opens Model Settings. It is disabled while a task runs or voice is on, and shows an orange cloud for cloud providers.
+- [ ] After a task ends, the placeholder reads "Tell Freefall something else…". A follow-up that refers to the last task ("now do the same in Notes") works, because the session keeps the conversation. **Details → Recordings** shows both requests in one session.
+- [ ] Change the model chip or Dry run between tasks: the next message starts a new session (the log says "Settings changed, so Freefall starts a new session") and the feed starts over.
+- [ ] Ten minutes after the last task, the session ends by itself and **End session** disappears from the feed.
 - [ ] **Details** opens the screen preview, the raw log and latency; **Clear** empties the feed but not the log.
 - [ ] The bar looks right in light and dark mode, with Reduce Transparency on, and with a large text size.
 
 ## Seeing the screen
 
 - [ ] Start the scripted demo with **Details** open. The preview fills with your screen within a second.
-- [ ] The purple "recording" indicator is on during a task and goes away shortly after it ends.
+- [ ] The purple "recording" indicator is on during a task and goes away shortly after it ends, though the session stays open. It comes back with the next message.
 - [ ] The overlay text and ink you see on screen, and the command bar, do **not** appear in the preview (Freefall's own windows are excluded).
 - [ ] On a Retina display, coordinates land where the overlay says they do: the demo's square is drawn around the middle of the screen and the pointer traces it.
 

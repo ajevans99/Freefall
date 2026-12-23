@@ -138,7 +138,8 @@ struct CommandBarView: View {
     .menuStyle(.button)
     .buttonStyle(.glass)
     .fixedSize()
-    .disabled(model.isSessionActive)
+    // Between tasks a change applies to the next message, which starts a new session.
+    .disabled(model.isTaskRunning || model.isVoiceOn)
     .onChange(of: model.settings.backend) { model.settings.persist() }
     .help("Choose the model that does the work")
   }

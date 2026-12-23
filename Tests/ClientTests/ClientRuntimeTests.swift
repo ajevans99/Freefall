@@ -258,6 +258,29 @@ import Testing
     await rig.waitUntil(rig.collector.streamFinished, "the event stream to finish")
   }
 
+  @Test func captureCanPauseBetweenTasksAndTheNextMessageKeepsTheConversation() async throws {
+    let rig = RuntimeRig(script: [ScriptedTurn("done \"one\"\n"), ScriptedTurn("done \"two\"\n")])
+    try await rig.start()
+    rig.runtime.send("first")
+    await rig.waitUntil(rig.collector.statuses.contains(.finished(message: "one")), "the first task")
+
+    rig.runtime.pauseCapture()
+    await rig.waitUntil(rig.overlay.events.last == .hide, "capture to pause")
+    #expect(await !rig.runtime.isCapturing)
+    rig.screen.emit(shade: 40)  // nothing is listening
+
+    rig.runtime.send("second")
+    await rig.waitUntil(rig.collector.statuses.contains(.finished(message: "two")), "the follow-up")
+    #expect(await rig.runtime.isCapturing)
+    #expect(rig.overlay.events.filter { $0 == .show }.count == 2)
+    #expect(rig.backend.requests.count == 2)
+    #expect(rig.backend.requests[1].sessionID == rig.backend.requests[0].sessionID)
+    let conversation = rig.backend.requests[1].messages.map(\.text).joined(separator: "\n")
+    #expect(conversation.contains("User: first"))
+    #expect(conversation.contains("User: second"))
+    await rig.runtime.shutdown()
+  }
+
   @Test func theDryRunExecutorShowsWhatItWouldDoInsteadOfDoingIt() async throws {
     let overlay = RecordingOverlay()
     let executor = DryRunExecutor(overlay: overlay)

@@ -32,7 +32,7 @@ struct ActivityFeedView: View {
 
   @ViewBuilder
   private var indicators: some View {
-    let showsCloud = model.isSessionActive && model.sendsScreenshotsOffDevice
+    let showsCloud = model.isSendingScreenshots && model.sendsScreenshotsOffDevice
     if showsCloud || model.isVoiceOn {
       VStack(alignment: .leading, spacing: 4) {
         if showsCloud {

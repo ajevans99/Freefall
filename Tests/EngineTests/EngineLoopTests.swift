@@ -237,6 +237,60 @@ import Testing
     #expect(backend.requests[0].messages[1].text.contains("User: hello"))
   }
 
+  @Test func afterTheScreenPausesAFollowUpWaitsForAFreshScreenAndKeepsTheConversation() async throws {
+    let backend = ScriptedBackend(turns: [ScriptedTurn("done \"one\"\n"), ScriptedTurn("done \"two\"\n")])
+    let harness = Harness(backend: backend)
+    harness.sendScreen(1)
+    harness.send(.utterance("first"))
+    _ = await harness.runUntilTerminal()
+
+    harness.send(.pauseScreen)
+    await harness.run { $0 == .screenWanted(false) }
+    harness.sendScreen(2, shade: 5)  // still in flight when capture stopped: too old to use
+    harness.send(.utterance("second"))
+    await harness.run { $0 == .screenWanted(true) }
+    #expect(harness.events.suffix(2) == [.status(.waitingForScreen), .screenWanted(true)])
+    #expect(backend.requests.count == 1)
+
+    harness.sendScreen(3, shade: 9)
+    _ = await harness.runUntilTerminal()
+    #expect(backend.requests.count == 2)
+    #expect(backend.requests[1].sessionID == backend.requests[0].sessionID)
+    let conversation = backend.requests[1].messages.map(\.text).joined(separator: "\n")
+    #expect(conversation.contains("User: first"))
+    #expect(conversation.contains("User: second"))
+  }
+
+  @Test func theScreenIsNotPausedWhileATaskRuns() async throws {
+    let backend = GatedBackend()
+    let harness = Harness(backend: backend)
+    harness.sendScreen(1)
+    harness.send(.utterance("first"))
+    await backend.waitForRequest(1)
+    harness.send(.pauseScreen)
+    backend.push("done \"one\"\n", request: 0)
+    backend.finish(request: 0)
+    _ = await harness.runUntilTerminal()
+    #expect(!harness.events.contains(.screenWanted(false)))
+  }
+
+  @Test func whenCaptureFailsTheTaskFailsAndTheNextMessageAsksForTheScreenAgain() async throws {
+    let backend = GatedBackend()
+    let harness = Harness(backend: backend)
+    harness.sendScreen(1)
+    harness.send(.utterance("first"))
+    await backend.waitForRequest(1)
+
+    harness.send(.captureFailed("Screen capture stopped"))
+    await harness.run { $0 == .status(.failed("Screen capture stopped")) }
+    #expect(harness.events.contains(.screenWanted(false)))
+    await backend.waitUntilCancelled(request: 0)
+
+    harness.send(.utterance("again"))
+    await harness.run { $0 == .screenWanted(true) }
+    #expect(harness.statuses.last == .waitingForScreen)
+  }
+
   @Test func stepLimitStopsRunawayLoops() async throws {
     let backend = ScriptedBackend { _, _ in ScriptedTurn("move 1 1\n") }
     let harness = Harness(

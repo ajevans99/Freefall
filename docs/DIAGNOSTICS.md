@@ -10,7 +10,7 @@ Their settings are in **Settings → Diagnostics**. They apply from the next ses
 
 ## Session recordings
 
-Each session (from the first request until the runtime shuts down, including everything said while voice was on) is written to its own folder:
+Each session (from the first request until **End session**, ten minutes without a task, or a message after a settings change; including every follow-up and everything said while voice was on) is written to its own folder:
 
 ```
 ~/Library/Logs/Freefall/Sessions/20261222-142712/

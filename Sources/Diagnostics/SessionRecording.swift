@@ -295,7 +295,7 @@ enum TimelineBuilder {
             turns[turn]!.settle!.reason = reason
             turns[turn]!.settle!.screenChanges = changes
           }
-        case .cancelPending, .backendActive, .finished:
+        case .cancelPending, .backendActive, .finished, .screenWanted:
           break
         }
       }

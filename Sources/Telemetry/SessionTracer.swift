@@ -268,7 +268,7 @@ private struct SpanAssembler {
         let zooms = turns[turn]!.settle?.zooms ?? 0
         turns[turn]!.settle = (start, zooms, end, reason, changes)
       }
-    case .cancelPending, .backendActive, .commandLatency, .finished:
+    case .cancelPending, .backendActive, .commandLatency, .finished, .screenWanted:
       break
     }
   }

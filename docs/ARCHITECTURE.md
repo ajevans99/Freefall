@@ -77,6 +77,12 @@ flowchart LR
 5. When the model has finished and its commands have run, the engine waits for the screen to stop changing (`settleQuiet`, capped by `settleMax`), then takes the next turn. A reply with no commands is treated as the final answer; `done` ends the task.
 6. The engine stops itself after `maxStepsPerTask` model calls.
 
+### Sessions
+
+A session is one `ClientRuntime` and one engine conversation, so a follow-up message sees every earlier turn. It starts with the first message and stays open between tasks. When a task finishes, stops, fails or pauses (and voice is off), `AppModel` lets the overlay's last marks linger, then calls `ClientRuntime.pauseCapture()`. That sends `ClientEvent.pauseScreen`; the engine ignores it while a task is running, and otherwise forgets its last screenshot, drops frames still in flight and answers `EngineEvent.screenWanted(false)`, on which the runtime stops capture and hides the overlay. The next utterance finds no screenshot, so the engine goes to `waitingForScreen` and emits `screenWanted(true)`; the runtime starts capture again and the fresh first frame starts the turn. Because the engine decides, a message that arrives while capture is pausing is never left without a screen. The runtime applies `screenWanted` changes one at a time, in order. If capture can't start again, or macOS ends the stream, the runtime sends `captureFailed`: the task fails and capture stays off until the next message asks for it.
+
+The session ends on **End session**, after `AppModel.idleSessionTimeout` (10 minutes) with no task, or when a message arrives after the backend, provider, Dry run or diagnostics settings changed: that session ends first and the message starts a new one with the new settings.
+
 ### Frames
 
 Frames are captured at 10 fps, already scaled to the size the model sees (long edge about 1280 px), and copied once into `Data`. There is no video encoding anywhere. JPEG encoding happens only when a cloud backend actually needs it.
@@ -147,7 +153,7 @@ sequenceDiagram
 
 Talking over GPT-Live (barge-in) only interrupts its speech; GPT-Live handles that itself. It is not a physical takeover, and a running task carries on unless the user says stop or asks for something else. Touching the mouse or keyboard still pauses the task as always, and GPT-Live is told.
 
-**Lifecycle.** The microphone button checks the key, asks for the microphone, shows the voice consent card (and the screenshot consent for a cloud task provider), then starts or reuses the runtime and keeps it alive while voice is on. Voice ends on **End** (the waveform button), **End session**, when GPT-Live closes the session (its time limit, a content stop, a lost connection), or after `idleMinutes` (default 2) with no speech, no task and no countdown.
+**Lifecycle.** The microphone button checks the key, asks for the microphone, shows the voice consent card (and the screenshot consent for a cloud task provider), then starts a session or joins the open one, and keeps it open while voice is on. Capture runs while voice shares the screen, and otherwise from the first spoken task until voice ends. When voice ends, the session goes idle as it does after a typed task. Voice ends on **End** (the waveform button), **End session**, when GPT-Live closes the session (its time limit, a content stop, a lost connection), or after `idleMinutes` (default 2) with no speech, no task and no countdown.
 
 **Transports.** The app uses WebRTC: `POST /v1/live/sessions` with the SDP offer starts the session, the microphone and GPT-Live's voice are audio tracks, and events go over the `oai-events` data channel. WebRTC's audio engine runs with Apple's voice processing on, so GPT-Live doesn't hear itself through the speakers. Screen video, when enabled, is a send-only H.264 track that must be in the first offer; frames are capped at 2 per second. GPT-Live refuses an offer without an audio section, so even without a microphone the transport offers receive-only audio. The WebSocket transport carries the same events plus base64 PCM; the tests, the opt-in live tests and the Settings check use it.
 

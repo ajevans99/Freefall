@@ -29,7 +29,7 @@ struct MenuBarLabel: View {
 
   private var symbol: String {
     if model.isVoiceOn { return "waveform" }
-    if model.isSessionActive && model.sendsScreenshotsOffDevice { return "icloud.and.arrow.up.fill" }
+    if model.isSendingScreenshots && model.sendsScreenshotsOffDevice { return "icloud.and.arrow.up.fill" }
     return model.isTaskRunning ? "arrow.down.circle.fill" : "arrow.down.circle"
   }
 }

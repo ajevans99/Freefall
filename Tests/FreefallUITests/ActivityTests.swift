@@ -203,7 +203,8 @@ struct ConfirmCardTests {
     #expect(model.pendingConfirm?.deadline == Date(timeIntervalSince1970: 1_003))
 
     await model.stopButtonTapped()
+    await waitUntil(model.pendingConfirm == nil, "the countdown to go away")
+    await model.endSessionButtonTapped()
     await run.value
-    #expect(model.pendingConfirm == nil)
   }
 }

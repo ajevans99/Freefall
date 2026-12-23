@@ -68,7 +68,11 @@ public final class AppModel {
   public private(set) var log: [LogEntry] = []
   public private(set) var preview: CGImage?
   public private(set) var activeBackend: BackendDescriptor?
+  /// A session is open: from the first message until End session, or `idleSessionTimeout` after
+  /// the last task. Messages in one session share one conversation with the model.
   public private(set) var isSessionActive = false
+  /// The session is open but not capturing the screen, because no task is running.
+  public private(set) var isCapturePaused = false
   public private(set) var stopShortcut: String?
   /// The shortcut that shows the command bar, or `nil` if another app has it.
   public internal(set) var commandBarShortcut: String?
@@ -106,6 +110,16 @@ public final class AppModel {
   @ObservationIgnored @Dependency(\.telemetry) private var telemetry
 
   @ObservationIgnored private var runtime: ClientRuntime?
+  /// Reads the open session's events until it ends, then cleans up after it.
+  @ObservationIgnored private var session: Task<Void, Never>?
+  /// A message is opening a session, so another one doesn't start a second.
+  @ObservationIgnored private var isOpeningSession = false
+  /// Messages sent to the open session.
+  @ObservationIgnored private var sessionMessages = 0
+  /// What the open session was started with.
+  @ObservationIgnored private var sessionSettings: SessionSettings?
+  /// How long a session stays open with no task running before it ends.
+  public static let idleSessionTimeout: Duration = .seconds(10 * 60)
   @ObservationIgnored private var isCommandBarHovered = false
   @ObservationIgnored private var feedCollapseTask: Task<Void, Never>?
   static let feedCollapseDelay: Duration = .seconds(5)
@@ -159,12 +173,23 @@ public final class AppModel {
   }
 
   public var sendsScreenshotsOffDevice: Bool {
-    activeBackend?.isRemote ?? settings.sendsScreenshotsOffDevice
+    capturingBackend?.isRemote ?? settings.sendsScreenshotsOffDevice
   }
 
   public var backendName: String {
-    activeBackend?.name
+    capturingBackend?.name
       ?? (settings.backend == .demo ? settings.backend.title : settings.providerTitle)
+  }
+
+  /// Screenshots are going somewhere right now: a session is open and capturing.
+  public var isSendingScreenshots: Bool {
+    isSessionActive && !isCapturePaused
+  }
+
+  /// The backend getting screenshots. Between tasks it's the settings that count, because the
+  /// next message starts a new session if they changed.
+  private var capturingBackend: BackendDescriptor? {
+    isCapturePaused ? nil : activeBackend
   }
 
   public var latencySummary: LatencySummary {
@@ -259,21 +284,64 @@ public final class AppModel {
     isCommandBarShown = true
   }
 
+  /// Sends the prompt to the open session, or starts one. Returns when a session it started ends.
   public func runButtonTapped() async {
     let text = trimmedPrompt
-    guard !text.isEmpty else { return }
-    if let runtime {
-      send(text, to: runtime)
-      return
-    }
-    guard let runtime = await startRuntime(then: .run) else { return }
+    guard !text.isEmpty, let (runtime, isNew) = await sessionRuntime(then: .run) else { return }
     send(text, to: runtime)
-    await consume(runtime)
+    if isNew, let session { await session.value }
   }
 
-  /// Checks permissions and screenshot consent, then starts a runtime. `nil` if something is in the
-  /// way: an error (in `startError`) or a consent dialog that is now showing.
+  /// The open session's runtime, or a new session's. `nil` if something is in the way, or another
+  /// message is already starting a session (its text stays in the prompt).
+  private func sessionRuntime(then resume: CloudConsent.Resume) async -> (ClientRuntime, isNew: Bool)? {
+    guard !isOpeningSession else { return nil }
+    isOpeningSession = true
+    defer { isOpeningSession = false }
+    if let runtime = await openRuntime() { return (runtime, false) }
+    guard let runtime = await startRuntime(then: resume) else { return nil }
+    return (runtime, true)
+  }
+
+  /// What a session was started with. A message sent after any of it changed starts a new one.
+  private struct SessionSettings: Equatable {
+    var backend: BackendKind
+    var provider: OpenAICompatibleConfiguration?
+    var dryRun: Bool
+    var diagnostics: DiagnosticsSettings
+  }
+
+  private var currentSessionSettings: SessionSettings {
+    SessionSettings(
+      backend: settings.backend, provider: settings.backend == .openAICompatible ? settings.configuration : nil,
+      dryRun: dryRun, diagnostics: settings.diagnostics)
+  }
+
+  /// The open session's runtime, for the next message. A session whose settings changed while no
+  /// task was running ends first, so the message goes to a new one that uses them.
+  private func openRuntime() async -> ClientRuntime? {
+    guard let runtime else { return nil }
+    if isTaskRunning || voice != .off || sessionSettings == currentSessionSettings { return runtime }
+    append(.status, "Settings changed, so Freefall starts a new session")
+    await endSession()
+    return self.runtime
+  }
+
+  /// Ends the open session and waits until it has cleaned up.
+  private func endSession() async {
+    guard let runtime else { return }
+    let session = self.session
+    await conversation?.end()
+    await runtime.shutdown()
+    await session?.value
+  }
+
+  /// Checks permissions and screenshot consent, then starts a runtime and the session that reads
+  /// it. `nil` if something is in the way: an error (in `startError`) or a consent dialog that is
+  /// now showing.
   private func startRuntime(then resume: CloudConsent.Resume) async -> ClientRuntime? {
+    // The last session may still be saving its recording.
+    if runtime == nil, let previous = session { await previous.value }
     refreshPermissions()
     let missing = taskPermissions.filter { !isGranted($0) }
     guard missing.isEmpty else {
@@ -302,12 +370,16 @@ public final class AppModel {
     }
 
     startError = nil
+    // Taken once: the settings can change while the runtime starts.
+    let started = SessionSettings(
+      backend: settings.backend, provider: provider, dryRun: dryRun, diagnostics: settings.diagnostics)
     let recorder = startObservers(provider: provider, voice: resume == .talk)
     let runtime: ClientRuntime
     do {
       runtime = try runtimeFactory.make(
         RuntimeSetup(
-          backend: settings.backend, provider: provider, dryRun: dryRun, overlay: overlay, recorder: recorder))
+          backend: started.backend, provider: provider, dryRun: started.dryRun, overlay: overlay,
+          recorder: recorder))
       try await runtime.start()
     } catch {
       startError = error.localizedDescription
@@ -317,7 +389,11 @@ public final class AppModel {
       return nil
     }
     self.runtime = runtime
+    sessionSettings = started
+    sessionMessages = 0
+    session = Task { await self.consume(runtime) }
     isSessionActive = true
+    isCapturePaused = false
     status = .idle
     activity = []
     captionItems = [:]
@@ -352,7 +428,7 @@ public final class AppModel {
   // MARK: - Voice
 
   /// Starts a voice conversation with GPT-Live and returns when it ends. Freefall's runtime does the
-  /// work: the one already running, or a new one kept alive for as long as voice is on.
+  /// work: the open session's, or a new one. The session stays open while voice is on.
   public func talkButtonTapped() async {
     guard voice == .off else { return }
     wantsVoice = true
@@ -376,20 +452,16 @@ public final class AppModel {
       return
     }
 
-    let runtime: ClientRuntime
-    var runtimeTask: Task<Void, Never>?
-    if let existing = self.runtime {
-      runtime = existing
-    } else {
-      guard let started = await startRuntime(then: .talk) else { return }
-      runtime = started
-      runtimeTask = Task { await self.consume(started) }
-    }
+    guard let (runtime, startedForVoice) = await sessionRuntime(then: .talk) else { return }
+    // Voice keeps the session open.
+    lingerTask?.cancel()
+    lingerTask = nil
 
     voice = .connecting
     voiceSeconds = nil
     let sharesScreen = settings.voice.sharesScreen
-    let session = LiveSession(
+    if sharesScreen { runtime.resumeCapture() }
+    let liveSession = LiveSession(
       transport: voiceClient.makeTransport(apiKey, sharesScreen),
       configuration: LiveSessionConfiguration(
         instructions: VoiceInstructions.text(sharesScreen: sharesScreen), voice: settings.voice.voice,
@@ -397,7 +469,7 @@ public final class AppModel {
       clock: clock)
     let date = self.date
     let conversation = VoiceConversation(
-      session: session, control: voiceControl(for: runtime),
+      session: liveSession, control: voiceControl(for: runtime),
       configuration: VoiceConfiguration(
         idleTimeout: .seconds(60 * settings.voice.idleMinutes), sharesScreen: sharesScreen),
       clock: clock, now: { date.now })
@@ -416,8 +488,12 @@ public final class AppModel {
       forwarder.cancel()
       voiceDropped()
       startError = error.localizedDescription
-      if let runtime = self.runtime, !isTaskRunning { await runtime.shutdown() }
-      await runtimeTask?.value
+      // A session that only existed for voice ends, unless something was typed to it meanwhile.
+      if startedForVoice, sessionMessages == 0 {
+        await endSession()
+      } else if self.runtime === runtime, !isTaskRunning {
+        scheduleIdle(of: runtime, linger: .zero)
+      }
       return
     }
 
@@ -432,7 +508,6 @@ public final class AppModel {
     }
     voiceLoop = loop
     await loop.value
-    await runtimeTask?.value
   }
 
   public func voiceConsentButtonTapped(remember: Bool) async {
@@ -522,11 +597,11 @@ public final class AppModel {
     }
   }
 
-  /// Voice is over: let the runtime go unless a task is still running, which then ends as usual.
+  /// Voice is over. The session goes idle, or does when the task that is running ends.
   private func voiceEnded() {
     voiceDropped()
     if let runtime, !isTaskRunning {
-      scheduleShutdown(of: runtime, after: .zero)
+      scheduleIdle(of: runtime, linger: .zero)
     }
   }
 
@@ -593,8 +668,7 @@ public final class AppModel {
   }
 
   public func endSessionButtonTapped() async {
-    await conversation?.end()
-    await runtime?.shutdown()
+    await endSession()
   }
 
   public func clearLogButtonTapped() {
@@ -626,6 +700,10 @@ public final class AppModel {
   }
 
   private func send(_ text: String, to runtime: ClientRuntime) {
+    // A message means the session isn't idle, even before its status changes.
+    lingerTask?.cancel()
+    lingerTask = nil
+    sessionMessages += 1
     observe(.request(text: text, source: .typed))
     append(.user, text)
     addActivity(.request(text))
@@ -641,6 +719,7 @@ public final class AppModel {
     lingerTask?.cancel()
     lingerTask = nil
     self.runtime = nil
+    sessionSettings = nil
     // Voice can't outlive the runtime that does its work. Wait for its last events so they are saved.
     if let conversation {
       await conversation.end()
@@ -650,6 +729,7 @@ public final class AppModel {
     await finishObservers()
     recordings.sessionEnded()
     isSessionActive = false
+    isCapturePaused = false
     activeBackend = nil
     pendingConfirm = nil
     isPointerBusy = false
@@ -757,6 +837,8 @@ public final class AppModel {
         text += ", \(cached)/\(input) prompt tokens cached"
       }
       append(.timing, text)
+    case .screenWanted(let wanted):
+      isCapturePaused = !wanted
     case .commandLatency, .finished, .trace:
       break
     }
@@ -810,24 +892,25 @@ public final class AppModel {
     status = new
     lingerTask?.cancel()
     lingerTask = nil
-    // While voice is on the runtime stays up for the next spoken request.
-    let keepsRuntime = voice != .off
+    // While voice is on the session stays as it is, ready for the next spoken request.
+    let goesIdle = voice == .off
     switch new {
     case .finished(let message):
       append(.status, message.map { "Done: \($0)" } ?? "Done")
       addActivity(.result(.done(message)))
-      if !keepsRuntime { scheduleShutdown(of: runtime, after: overlay.model.isEmpty ? .zero : .seconds(4)) }
+      if goesIdle { scheduleIdle(of: runtime, linger: overlay.model.isEmpty ? .zero : .seconds(4)) }
     case .stopped:
       append(.status, "Stopped")
       addActivity(.result(.stopped))
-      if !keepsRuntime { scheduleShutdown(of: runtime, after: .zero) }
+      if goesIdle { scheduleIdle(of: runtime, linger: .zero) }
     case .failed(let message):
       append(.error, message)
       addActivity(.result(.failed(message)))
-      if !keepsRuntime { scheduleShutdown(of: runtime, after: .zero) }
+      if goesIdle { scheduleIdle(of: runtime, linger: .zero) }
     case .paused:
       append(.status, statusText)
       addActivity(.note(statusText))
+      if goesIdle { scheduleIdle(of: runtime, linger: .zero) }
     case .idle, .waitingForScreen, .thinking, .acting, .settling:
       break
     }
@@ -866,11 +949,20 @@ public final class AppModel {
     }
   }
 
-  private func scheduleShutdown(of runtime: ClientRuntime, after delay: Duration) {
+  /// No task is running: once the overlay's last marks have lingered, stop capturing the screen but
+  /// keep the conversation, and end the session if no message comes within `idleSessionTimeout`.
+  /// The next status change cancels this.
+  private func scheduleIdle(of runtime: ClientRuntime, linger: Duration) {
+    lingerTask?.cancel()
     let clock = self.clock
-    lingerTask = Task {
-      if delay > .zero { try? await clock.sleep(for: delay) }
+    lingerTask = Task { [weak self] in
+      if linger > .zero { try? await clock.sleep(for: linger) }
       guard !Task.isCancelled else { return }
+      runtime.pauseCapture()
+      do { try await clock.sleep(for: Self.idleSessionTimeout) } catch { return }
+      guard !Task.isCancelled, let self, self.runtime === runtime else { return }
+      // Closing: a message from now on starts a new session rather than reaching this one.
+      self.runtime = nil
       await runtime.shutdown()
     }
   }

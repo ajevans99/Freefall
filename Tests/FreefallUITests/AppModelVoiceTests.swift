@@ -136,6 +136,15 @@ final class PermissionRequests: Sendable {
 struct AppModelVoiceTests {
   static let agreed = AppSettings(backend: .demo, voice: VoiceSettings(consent: .audio))
 
+  /// Waits for the session to go idle, then moves the suite's clock past the time it stays open.
+  func passIdleTimeout(_ model: AppModel) async throws {
+    @Dependency(\.continuousClock) var continuousClock
+    let clock = try #require(continuousClock as? TestClock<Duration>)
+    await waitUntil(model.isCapturePaused, "the session to go idle")
+    try await Task.sleep(for: .milliseconds(20))
+    await clock.advance(by: AppModel.idleSessionTimeout)
+  }
+
   func makeModel(
     settings: AppSettings = agreed,
     keys: [String: String] = ["openAI": "sk-voice"],
@@ -195,7 +204,9 @@ struct AppModelVoiceTests {
     await model.endVoiceButtonTapped()
     await talk.value
     #expect(model.voice == .off)
-    await waitUntil(!model.isSessionActive, "the idle runtime to shut down")
+    #expect(model.isSessionActive, "the session stays open for a typed follow-up")
+    try await passIdleTimeout(model)
+    await waitUntil(!model.isSessionActive, "the idle session to end")
     #expect(model.log.contains { $0.kind == .status && $0.text == "Voice ended · 7 s billed" })
     #expect(model.voiceSeconds == 7)
     let write = try #require(logs.writes.first)
@@ -341,7 +352,7 @@ struct AppModelVoiceTests {
     await waitUntil(!model.isSessionActive, "the session to end")
   }
 
-  @Test func voiceEndsAfterTheQuietMinutesAndTheRuntimeWithIt() async throws {
+  @Test func voiceEndsAfterTheQuietMinutesAndTheSessionAfterItsOwn() async throws {
     // The suite's clock: values set for the test win over the ones a model was made with.
     @Dependency(\.continuousClock) var continuousClock
     let clock = try #require(continuousClock as? TestClock<Duration>)
@@ -367,7 +378,8 @@ struct AppModelVoiceTests {
     await talk.value
     #expect(seconds >= 60)
     #expect(model.log.contains { $0.text.hasPrefix("Voice ended after 1 quiet minute") })
-    await waitUntil(!model.isSessionActive, "the runtime to shut down")
+    try await passIdleTimeout(model)
+    await waitUntil(!model.isSessionActive, "the idle session to end")
   }
 
   @Test func sharingTheScreenAsksAgainAndStreamsTheScreen() async throws {

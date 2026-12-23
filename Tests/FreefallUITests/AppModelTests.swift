@@ -365,3 +365,102 @@ struct AppModelTests {
     await run.value
   }
 }
+
+/// Sessions that stay open between tasks, on a clock the tests move.
+@MainActor
+@Suite(
+  .serialized,
+  .timeLimit(.minutes(1)),
+  .dependencies {
+    $0.continuousClock = TestClock()
+    $0.date = .constant(Date(timeIntervalSince1970: 1_000))
+    $0.uuid = .incrementing
+    $0.permissions = permissions()
+  }
+)
+struct AppModelSessionTests {
+  nonisolated static let backend = ScriptedBackend(turns: [
+    ScriptedTurn("done \"one\"\n"), ScriptedTurn("done \"two\"\n"),
+  ])
+
+  var clock: TestClock<Duration> {
+    get throws {
+      @Dependency(\.continuousClock) var continuousClock
+      return try #require(continuousClock as? TestClock<Duration>)
+    }
+  }
+
+  @Test(.dependencies { $0.runtimeFactory = fakeFactory(backend: AppModelSessionTests.backend) })
+  func aFollowUpContinuesTheConversationUntilTheSessionIdlesOut() async throws {
+    let model = AppModel()
+    model.prompt = "first"
+    let run = Task { await model.runButtonTapped() }
+    await waitUntil(model.status == .finished(message: "one"), "the first task")
+    await waitUntil(model.isCapturePaused, "capture to pause between tasks")
+    #expect(model.isSessionActive)
+    #expect(!model.isSendingScreenshots)
+
+    model.prompt = "second"
+    await model.runButtonTapped()
+    await waitUntil(model.status == .finished(message: "two"), "the follow-up")
+    let requests = Self.backend.requests
+    #expect(requests.count == 2)
+    #expect(requests[1].sessionID == requests[0].sessionID)
+    #expect(requests[1].messages.contains { $0.text.contains("User: first") })
+
+    await waitUntil(model.isCapturePaused, "capture to pause again")
+    try await Task.sleep(for: .milliseconds(20))
+    try await clock.advance(by: AppModel.idleSessionTimeout - .seconds(1))
+    #expect(model.isSessionActive)
+    try await clock.advance(by: .seconds(1))
+    await run.value
+    #expect(!model.isSessionActive)
+  }
+
+  @Test func pressingReturnAgainWhileASessionStartsDoesNotStartAnother() async throws {
+    let made = Mutex(0)
+    let factory = fakeFactory(backend: ScriptedBackend(turns: [ScriptedTurn("done \"one\"\n")]))
+    try await withDependencies {
+      $0.runtimeFactory = RuntimeFactory { setup in
+        made.withLock { $0 += 1 }
+        return try factory.make(setup)
+      }
+    } operation: {
+      let model = AppModel()
+      model.prompt = "go"
+      let first = Task { await model.runButtonTapped() }
+      let second = Task { await model.runButtonTapped() }
+      await waitUntil(model.status == .finished(message: "one"), "the task")
+      try #require(made.withLock { $0 } == 1, "a second session would never end")
+      await second.value
+      #expect(model.log.filter { $0.kind == .user }.map(\.text) == ["go"])
+
+      await model.endSessionButtonTapped()
+      await first.value
+    }
+  }
+
+  @Test(
+    .dependencies {
+      $0.runtimeFactory = fakeFactory(
+        backend: ScriptedBackend(turns: [ScriptedTurn("done \"one\"\n"), ScriptedTurn("done \"two\"\n")]))
+    })
+  func changingSettingsBetweenTasksStartsANewSession() async throws {
+    let model = AppModel()
+    model.prompt = "first"
+    let first = Task { await model.runButtonTapped() }
+    await waitUntil(model.status == .finished(message: "one"), "the first task")
+
+    model.dryRun = true
+    model.prompt = "second"
+    let second = Task { await model.runButtonTapped() }
+    await first.value
+    #expect(model.log.contains { $0.text == "Settings changed, so Freefall starts a new session" })
+    await waitUntil(model.status == .finished(message: "two"), "the task in the new session")
+    #expect(model.activity.first?.kind == .request("second"), "a new session starts a new feed")
+
+    await model.endSessionButtonTapped()
+    await second.value
+    #expect(!model.isSessionActive)
+  }
+}

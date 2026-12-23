@@ -20,6 +20,11 @@ extension InputMonitor: InputWatching {}
 ///     monitor ──intervention──▶ runner (flush now) + engine (pause)
 ///     monitor ──pointer moved──▶ runner (hold actions until the mouse is still)
 ///
+/// Between tasks a front end can `pauseCapture()`: the screen stops being captured and the
+/// overlay goes away, but the conversation is kept. The next message turns capture back on and
+/// waits for a fresh screenshot. The engine decides when to stop and start, so a message that
+/// arrives while capture is pausing is never left without a screen.
+///
 /// The runtime owns no UI. A front end sends utterances in and reads `events`.
 public actor ClientRuntime {
   public enum Event: Sendable {
@@ -59,7 +64,14 @@ public actor ClientRuntime {
   private var runner: CommandRunner?
   private var monitor: (any InputWatching)?
   private var tasks: [Task<Void, Never>] = []
+  /// Forwards the frames of the capture that is running, if any.
+  private var forwarding: Task<Void, Never>?
+  /// Counts capture starts, so a stream that ends late can't stop a newer one.
+  private var captureGeneration = 0
+  /// The latest change to capture. Each change waits for the one before it.
+  private var captureChange: Task<Void, Never>?
   public private(set) var isRunning = false
+  public private(set) var isCapturing = false
 
   /// - Parameter makeMonitor: Pass `nil` only when nothing will be executed (a dry run).
   public init(
@@ -86,22 +98,12 @@ public actor ClientRuntime {
     }
     let monitor = try makeMonitor?(signals)
     do {
-      let geometry = try await screen.prepare()
-      await overlay.show(on: geometry)
-      let frames = try await screen.start()
+      try await startCapture()
       startRunner(monitor: monitor)
       self.monitor = monitor
       isRunning = true
 
       let engine = self.engine
-      let sink = self.sink
-      tasks.append(
-        Task {
-          for await frame in frames {
-            engine.send(.frame(frame))
-            sink.yield(.frame(frame))
-          }
-        })
       tasks.append(
         Task { [weak self] in
           for await event in engine.events {
@@ -116,9 +118,20 @@ public actor ClientRuntime {
     }
   }
 
-  /// Starts a task, or redirects the one that is running.
+  /// Starts a task, or redirects the one that is running. If capture is paused it starts again.
   public nonisolated func send(_ utterance: String) {
     engine.send(.utterance(utterance))
+  }
+
+  /// Stops capturing the screen until the next message, keeping the conversation. Does nothing
+  /// while a task is running.
+  public nonisolated func pauseCapture() {
+    engine.send(.pauseScreen)
+  }
+
+  /// Captures the screen again without starting a task, for example for a voice conversation.
+  public nonisolated func resumeCapture() {
+    engine.send(.resumeScreen)
   }
 
   /// Runs the action behind the confirm countdown now, as Tab does.
@@ -152,10 +165,77 @@ public actor ClientRuntime {
     monitor?.stop()
     monitor = nil
     await runner?.cancelAll()
-    await screen.stop()
-    await overlay.hide()
+    await captureChange?.value
+    await stopCapture()
     engine.shutdown()
     sink.finish()
+  }
+
+  // MARK: - Capture
+
+  private func startCapture() async throws {
+    let geometry = try await screen.prepare()
+    await overlay.show(on: geometry)
+    let frames = try await screen.start()
+    captureGeneration += 1
+    let generation = captureGeneration
+    let engine = self.engine
+    let sink = self.sink
+    forwarding = Task { [weak self] in
+      for await frame in frames {
+        engine.send(.frame(frame))
+        sink.yield(.frame(frame))
+      }
+      // Not stopped by `stopCapture`, so macOS ended the stream.
+      guard !Task.isCancelled else { return }
+      await self?.changeCapture(.ended(generation: generation))
+    }
+    isCapturing = true
+  }
+
+  private func stopCapture() async {
+    isCapturing = false
+    forwarding?.cancel()
+    forwarding = nil
+    await screen.stop()
+    await overlay.hide()
+  }
+
+  private enum CaptureChange {
+    case start
+    case stop
+    /// The stream from this start finished without being stopped.
+    case ended(generation: Int)
+  }
+
+  /// Applies changes to capture one at a time, in the order they were asked for.
+  private func changeCapture(_ change: CaptureChange) {
+    let previous = captureChange
+    captureChange = Task {
+      await previous?.value
+      await apply(change)
+    }
+  }
+
+  private func apply(_ change: CaptureChange) async {
+    guard isRunning else { return }
+    switch change {
+    case .start:
+      guard !isCapturing else { return }
+      do {
+        try await startCapture()
+      } catch {
+        await stopCapture()
+        engine.send(.captureFailed("Could not capture the screen: \(error.localizedDescription)"))
+      }
+    case .stop:
+      guard isCapturing else { return }
+      await stopCapture()
+    case .ended(let generation):
+      guard isCapturing, generation == captureGeneration else { return }
+      await stopCapture()
+      engine.send(.captureFailed("Screen capture stopped"))
+    }
   }
 
   // MARK: - Engine events
@@ -215,6 +295,9 @@ public actor ClientRuntime {
       case .idle, .paused, .finished, .stopped, .failed:
         monitor?.setActive(false)
       }
+
+    case .screenWanted(let wanted):
+      changeCapture(wanted ? .start : .stop)
 
     case .parseError, .backendActive, .turnLatency, .commandLatency, .finished, .trace:
       break
