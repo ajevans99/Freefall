@@ -93,7 +93,13 @@ final class StubChatServer: URLProtocol, @unchecked Sendable {
     #expect(turns.count == 3)
     #expect(turns[0].chunks.count == 4)
     let again = TemporaryFolder()
-    let replayed = try await RecordedRun().run(ScriptedBackend(turns: turns), in: again.url)
+    // A replay keeps the recorded gaps between chunks; on a slow machine those are real sleeps.
+    let replayBackend = withDependencies {
+      $0.continuousClock = ImmediateClock()
+    } operation: {
+      ScriptedBackend(turns: turns)
+    }
+    let replayed = try await RecordedRun().run(replayBackend, in: again.url)
     expectNoDifference(
       replayed.turns.flatMap(\.commands).map(\.command.line),
       recording.turns.flatMap(\.commands).map(\.command.line))
